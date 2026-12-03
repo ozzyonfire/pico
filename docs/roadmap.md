@@ -1,0 +1,19 @@
+# Roadmap
+
+## M0 — upstream spike
+Pin a tested Pi Durable revision. Demonstrate tool execution, persisted sessions, document watches and restart recovery. Document storage and licensing constraints.
+
+## M1 — developer experience
+Typed declarations, deterministic filesystem discovery, CLI scaffold, configuration diagnostics, local persistence. A new project should start with one command after model credentials are configured.
+
+## M2 — connectivity
+HTTP/WebSocket streaming, session routing, reconnect snapshots, authentication, terminal client.
+
+## M3 — application primitives
+Skills, documents, lifecycle hooks and schedules. Validate recovery and idempotency.
+
+## M4 — extensions
+Channel SDK, subagents, deploy adapters and smart home example. Add independent universal UI integration after its protocol is defined.
+
+## Release gates
+Automated tests, reproducible lockfile, documented supported versions, secret redaction, restart tests, working example and license review. No package publishing until these pass.
