@@ -8,11 +8,15 @@ Pico is a convention layer, not an execution engine. Pi Durable owns durable age
 - Runtime adapter: translates declarations into Pi Durable operations; owns version compatibility and recovery.
 - CLI: create, dev, start, inspect and doctor.
 - Channels: authenticated input and output adapters; session routing and streaming.
-- Storage: local SQLite by default, subject to validating upstream support; alternative backends later.
+- Storage: local SQLite by default (`openNodeSqliteStorage`, validated in the M0 spike); Pi's JSONL, IndexedDB and Cloudflare Durable Object backends later.
 
 ## File conventions
 
 `agent.ts`, `instructions.md`, `tools/*.ts`, `skills/*/SKILL.md`, `documents/*.ts`, `hooks/*.ts`, `channels/*.ts`, `schedules/*.ts`, `subagents/*/agent.ts`. Discover deterministically, reject duplicate names, report path-specific errors. Start with explicit imports internally; support file discovery in Node only until deployment adapters are proven.
+
+Implemented in `loadAgent` (Node only): `agent.ts` (default export `defineAgent`), `instructions.md` and `tools/*.ts` (default export `defineTool`, one per file, sorted by file name). Files in `tools/` starting with `_` are helpers. All problems are reported at once, each with its file.
+
+Tools get their dependencies as `api.services`, supplied by `startAgent({ services })` so tests can pass fakes. A project types them once by augmenting `Services` from `@pico-agent/core`. Because the augmentation is global to a TypeScript program, two agents with different services in one program share one `Services` type.
 
 ## State and execution
 
@@ -24,4 +28,4 @@ Bind dev server to loopback by default. Authenticate remote clients, scope actio
 
 ## Runtime seam
 
-Keep the adapter internal until the Pi Durable API spike is complete. Public channel contracts should be independent of the transport and universal UI protocol. Avoid adding a competing persistence or agent loop implementation.
+Keep the adapter internal. The M0 spike ([spikes/pi-durable](../spikes/pi-durable/README.md)) found that Pi already provides tool, extension, hook, document and watch declarations, so Pico wraps those rather than defining parallel types. Public channel contracts should be independent of the transport and universal UI protocol. Avoid adding a competing persistence or agent loop implementation.

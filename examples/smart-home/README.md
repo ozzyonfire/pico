@@ -1,3 +1,30 @@
 # Smart home reference agent
 
-Planned reference application using Home Assistant. Start with read-only device discovery, temperature and lighting state. Add authenticated, idempotent set-state actions after policy and runtime recovery are implemented. Use simulated devices in automated tests; never require real hardware or credentials. This example is not runnable yet.
+A home assistant built on `@pico-agent/core`, running against a simulated home. It reads device state freely. It can change devices only after the household enables writes, and a write interrupted by a crash is never silently retried.
+
+```sh
+ANTHROPIC_API_KEY=... pnpm --filter @pico-agent/example-smart-home start
+PICO_MODEL=openai/gpt-6-sol OPENAI_API_KEY=... pnpm --filter @pico-agent/example-smart-home start
+```
+
+In the chat, `/writes on|off` changes the write policy and `/devices` shows the last device states the agent saw. The conversation and policy live in `.pico/smart-home.sqlite`, so quitting and starting again carries on where you left off.
+
+## Layout
+
+| File | Role |
+| --- | --- |
+| `src/agent.ts` | `defineAgent`: name and model. `loadAgent` adds `instructions.md` and `tools/` |
+| `src/instructions.md` | The agent's instructions |
+| `src/tools/*.ts` | One tool per file. Each declares `replay`; `set_light` has a `guard`. They reach the home through `api.services.home` |
+| `src/services.ts` | Types `api.services` for this project |
+| `src/state.ts` | `defineState`: the write policy and the last-seen device snapshot |
+| `src/home.ts` | `HomeClient` interface and the simulated home |
+| `src/main.ts` | Terminal chat |
+| `test/agent.test.ts` | Tests with a scripted model: no network, credentials or hardware |
+
+Crash and restart behaviour (`SIGKILL` mid-tool) is tested in [spikes/pi-durable](../../spikes/pi-durable/README.md).
+
+## Open design questions
+
+- **No Home Assistant client yet.** `HomeClient` is the seam for one.
+- **One conversation.** `startAgent` has a single conversation; several users or sessions need routing.

@@ -6,19 +6,24 @@ Pico is an experimental, filesystem-first TypeScript framework for building pers
 
 ## Status
 
-Early development. The API below is a design target, not a released or working agent runtime.
-
-```sh
-# Planned developer experience
-npx create-pico-agent smart-home
-cd smart-home
-pnpm dev
-```
+Early development; nothing is published. `@pico-agent/core` is a thin layer over Pi Durable 1.7.0. File discovery and the CLI are not built yet, so agents are wired with explicit imports. See [examples/smart-home](examples/smart-home/README.md).
 
 ```ts
-// agent.ts (proposed)
-import { defineAgent } from '@pico-agent/core';
-export default defineAgent({ name: 'smart-home', model: 'provider/model' });
+// agent.ts
+import { defineAgent, defineTool, startAgent } from '@pico-agent/core';
+import { obj, str } from '@pico-agent/core/schema';
+
+const getWeather = defineTool({
+  name: 'get_weather',
+  description: 'Current weather for a city',
+  parameters: obj({ city: str() }),
+  replay: 'safe', // required: may this call rerun after a crash?
+  execute: async ({ city }) => ({ output: [{ type: 'text', text: await lookup(city) }] }),
+});
+
+const agent = defineAgent({ name: 'weather', model: 'anthropic/claude-sonnet-5-5', instructions: 'Be brief.', tools: [getWeather] });
+const running = await startAgent(agent); // SQLite in .pico/weather.sqlite; resumes unfinished work
+console.log(await running.ask('Is it raining in Oslo?'));
 ```
 
 ## Goals
@@ -31,6 +36,6 @@ export default defineAgent({ name: 'smart-home', model: 'provider/model' });
 
 ## Development
 
-Requires Node.js 22+ and pnpm. Run `pnpm install`, `pnpm typecheck` and `pnpm test` after cloning.
+Requires Node.js 22.19+ and pnpm 12. Run `pnpm install`, `pnpm typecheck` and `pnpm test` after cloning.
 
 See [architecture](docs/architecture.md) and [roadmap](docs/roadmap.md). Package names are provisional; nothing is published yet.

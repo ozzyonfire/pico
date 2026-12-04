@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -13,5 +13,6 @@
     "typescript": "^5.9.3",
     "vitest": "^4.0.0",
     "@types/node": "^22.0.0"
-  }
+  },
+  "packageManager": "pnpm@12.14.0"
 }

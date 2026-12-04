@@ -1,22 +1,14 @@
-export interface AgentDefinition {
-  name: string;
-  model: string;
-  storage?: { driver: 'sqlite'; path: string };
-}
-
-export function defineAgent<const T extends AgentDefinition>(definition: T): T {
-  if (!definition.name.trim() || !definition.model.trim()) {
-    throw new Error('Agent name and model are required');
-  }
-  return definition;
-}
-
-// Runtime-neutral declaration; schema integration is a future milestone.
-export interface ToolDefinition<I, O> {
-  description: string;
-  execute: (input: I) => Promise<O>;
-}
-
-export function defineTool<I, O>(definition: ToolDefinition<I, O>): ToolDefinition<I, O> {
-  return definition;
-}
+export { type AgentConfig, type AgentDefinition, defineAgent, isAgentDefinition, parseModel } from './agent.ts';
+export { AgentLoadError, type LoadIssue, loadAgent } from './load.ts';
+export { type AskOptions, type AskResult, type RunningAgent, type StartOptions, type StorageOption, startAgent } from './runtime.ts';
+export { defineState, initialState, type State, type StateDefinition } from './state.ts';
+export {
+  defineTool,
+  type GuardApi,
+  type GuardResult,
+  isPicoTool,
+  type PicoTool,
+  type Services,
+  type ToolApi,
+  type ToolGuard,
+} from './tool.ts';
