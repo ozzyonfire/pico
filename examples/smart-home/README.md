@@ -7,7 +7,7 @@ ANTHROPIC_API_KEY=... pnpm --filter @pico-agent/example-smart-home start
 PICO_MODEL=openai/gpt-6-sol OPENAI_API_KEY=... pnpm --filter @pico-agent/example-smart-home start
 ```
 
-In the chat, `/writes on|off` changes the write policy and `/devices` shows the last device states the agent saw. The conversation and policy live in `.pico/smart-home.sqlite`, so quitting and starting again carries on where you left off.
+In the chat, `/writes on|off` changes the write policy, `/devices` shows the last device states the agent saw, and `/as <key>` switches to the conversation for that key (`/as` alone goes back to the main one). Conversations and their state live in `.pico/smart-home.sqlite`, so quitting and starting again carries on where you left off.
 
 ## Layout
 
@@ -27,4 +27,4 @@ Crash and restart behaviour (`SIGKILL` mid-tool) is tested in [spikes/pi-durable
 ## Open design questions
 
 - **No Home Assistant client yet.** `HomeClient` is the seam for one.
-- **One conversation.** `startAgent` has a single conversation; several users or sessions need routing.
+- **The write policy is per conversation.** State from `defineState` belongs to one conversation, so `/writes on` in one key leaves the others off. A household-wide policy needs agent-wide state, which Pico does not have yet.

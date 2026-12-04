@@ -3,11 +3,12 @@
 //   ANTHROPIC_API_KEY=... pnpm --filter @pico-agent/example-smart-home start
 //   PICO_MODEL=openai/gpt-6-sol pnpm ... start     (any "provider/modelId" pi-ai knows)
 //
-// The conversation is stored in .pico/smart-home.sqlite: quit, start again, and it carries on.
+// Conversations are stored in .pico/smart-home.sqlite: quit, start again, and they carry on. `/as <key>` switches to
+// the conversation for that key (a user or chat id, in a real channel); `/as` goes back to the main one.
 
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
-import { loadAgent, startAgent } from '@pico-agent/core';
+import { type AgentConversation, loadAgent, startAgent } from '@pico-agent/core';
 import { SimulatedHome } from './home.ts';
 import { HomePolicy, HomeSnapshot } from './state.ts';
 
@@ -18,9 +19,10 @@ const running = await startAgent(agent, {
 });
 
 const rl = createInterface({ input: process.stdin, output: process.stdout });
-const policy = await running.read(HomePolicy);
+let current: AgentConversation = running;
+const policy = await current.read(HomePolicy);
 console.log(`smart-home on ${agent.model.provider}/${agent.model.modelId}. Writes are ${policy.allowWrites ? 'on' : 'off'}.`);
-console.log('Commands: /writes on|off, /devices, /quit\n');
+console.log('Commands: /as [key], /writes on|off, /devices, /quit\n');
 
 rl.setPrompt('> ');
 rl.prompt();
@@ -33,8 +35,16 @@ try {
       continue;
     }
     if (line === '/quit') break;
+    if (line === '/as' || line.startsWith('/as ')) {
+      const key = line.slice(3).trim() || undefined;
+      current = await running.conversation(key);
+      const known = await running.conversations();
+      console.log(`Now in ${key ? `conversation "${key}"` : 'the main conversation'}. Keys: ${known.join(', ') || '(none)'}`);
+      rl.prompt();
+      continue;
+    }
     if (line === '/writes on' || line === '/writes off') {
-      await running.update(HomePolicy, (p) => {
+      await current.update(HomePolicy, (p) => {
         p.allowWrites = line.endsWith('on');
       });
       console.log(`Writes are ${line.endsWith('on') ? 'on' : 'off'}.`);
@@ -42,11 +52,11 @@ try {
       continue;
     }
     if (line === '/devices') {
-      console.log(JSON.stringify((await running.read(HomeSnapshot)).devices, null, 2));
+      console.log(JSON.stringify((await current.read(HomeSnapshot)).devices, null, 2));
       rl.prompt();
       continue;
     }
-    const result = await running.ask(line, { requestId: randomUUID() });
+    const result = await current.ask(line, { requestId: randomUUID() });
     console.log(result.status === 'done' ? result.text : `(no answer: ${result.detail ?? result.reason})`);
     rl.prompt();
   }

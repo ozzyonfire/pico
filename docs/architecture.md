@@ -22,6 +22,8 @@ Tools get their dependencies as `api.services`, supplied by `startAgent({ servic
 
 Use durable conversation IDs and versioned application documents. Keep secrets out of persisted messages. Publish committed state separately from transient token deltas. On reconnect send a snapshot and ordered updates, with a cursor and resync path. Serialize concurrent mutations where needed. External side effects require idempotency keys, reconciliation and explicit authorization; never assume exactly-once execution.
 
+A running agent has a main conversation plus keyed ones: `running.conversation(key)` returns the conversation for an app-chosen key, such as a user, chat or thread id, creating it on first use. A session-scoped document (`pico.conversation-keys`) maps keys to Pi conversation ids, and the new conversation and its key are written in one commit. Each conversation has its own transcript and its own `defineState` state; tools see theirs as `api.conversationId`. Pico does not decide what a session is: channels choose the key.
+
 ## Security
 
 Bind dev server to loopback by default. Authenticate remote clients, scope actions by user and session, validate inputs, avoid arbitrary remote code execution, and treat loaded project code as trusted local code. Redact credentials from logs. Home automation defaults to read-only; write operations require explicit policy.

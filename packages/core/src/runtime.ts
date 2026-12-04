@@ -5,8 +5,10 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import {
   type Conversation,
-  type EntryRecord,
+  type ConversationId,
   createRegistry,
+  defineDoc,
+  type EntryRecord,
   Harness,
   type JsonObject,
   MemoryStorage,
@@ -42,20 +44,44 @@ export interface AskOptions {
   readonly requestId?: string;
 }
 
-export interface RunningAgent {
-  readonly definition: AgentDefinition;
-  /** The agent's main conversation. */
-  readonly conversation: Conversation;
-  /** Escape hatch to the full Pi Durable API. */
-  readonly harness: Harness;
+/** One conversation of a running agent: its own transcript and its own application state. */
+export interface AgentConversation {
+  /** The key it was opened with; undefined for the main conversation. */
+  readonly key: string | undefined;
+  /** Escape hatch to the Pi conversation. */
+  readonly pi: Conversation;
   /** Submit a message and wait for the final answer. */
   ask(message: string, options?: AskOptions): Promise<AskResult>;
   /** Read the conversation's application state (its initial value if never written). */
   read<T extends JsonObject>(state: State<T>): Promise<Readonly<T>>;
   /** Change application state in one atomic commit. */
   update<T extends JsonObject>(state: State<T>, change: (draft: T) => void): Promise<void>;
+}
+
+export interface RunningAgent extends AgentConversation {
+  readonly definition: AgentDefinition;
+  /** Escape hatch to the full Pi Durable API. */
+  readonly harness: Harness;
+  /**
+   * The conversation for `key`, such as a user, chat or thread id, created the first time the key is used and found
+   * again after a restart. Without a key, the main conversation (the one `ask`, `read` and `update` use).
+   */
+  conversation(key?: string): Promise<AgentConversation>;
+  /** Keys of every keyed conversation, sorted. */
+  conversations(): Promise<string[]>;
   close(): Promise<void>;
 }
+
+/** Maps conversation keys to Pi conversation ids. Session-scoped: one per store. */
+const ConversationKeys = defineDoc<{ byKey: Record<string, number> }>({
+  kind: 'pico.conversation-keys',
+  version: 1,
+  scope: 'session',
+  initial: () => ({ byKey: {} }),
+  checkpointWhen: () => false,
+});
+
+const MAX_KEY_LENGTH = 256;
 
 type Message = NonNullable<EntryRecord['model']>[number];
 
@@ -87,16 +113,14 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   const harness = await Harness.open(storage, { models: options.models ?? builtinModels(), registry, onReport: options.onReport }, context);
   const model = options.model === undefined ? definition.model : parseModel(options.model);
   const agent = { model, instructions: definition.instructions ?? null, maxTurns: definition.maxTurns };
-  const conversation = await harness.root(context, { agent });
+  const main = await harness.root(context, { agent });
   // `root()` applies `agent` only when it creates the conversation; the code is the source of truth on every start,
   // so an edited instructions.md or model takes effect. Pi writes a new system entry only if the prompt changed.
-  await conversation.configure(agent, context);
-  harness.resume();
+  await main.configure(agent, context);
 
-  return {
-    definition,
-    conversation,
-    harness,
+  const wrap = (key: string | undefined, conversation: Conversation): AgentConversation => ({
+    key,
+    pi: conversation,
     async ask(message, askOptions = {}) {
       const submission = await conversation.submit({ type: 'input', content: message, requestId: askOptions.requestId }, context);
       const settled = await submission.wait(context);
@@ -114,6 +138,54 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
     },
     async update(state, change) {
       await conversation.commit(async (tx) => change((await tx.doc(state, conversation.id)) as never), context);
+    },
+  });
+
+  // Opening a key is check-then-create, so opens of one key are serialized here; this process is the store's only
+  // writer. Each key is configured once per process, like the main conversation on start.
+  const opened = new Map<string, Promise<AgentConversation>>();
+  async function open(key: string): Promise<AgentConversation> {
+    const known = (await harness.snapshot(ConversationKeys, context))?.byKey[key];
+    let conversation = known === undefined ? undefined : await harness.conversation(known as unknown as ConversationId, context);
+    if (conversation === undefined) {
+      conversation = await harness.createConversation(
+        {
+          ownership: { kind: 'ownerless' },
+          agent,
+          init: async (tx, id) => {
+            (await tx.doc(ConversationKeys)).byKey[key] = id;
+          },
+        },
+        context,
+      );
+    } else {
+      await conversation.configure(agent, context);
+    }
+    return wrap(key, conversation);
+  }
+
+  const mainConversation = wrap(undefined, main);
+  harness.resume();
+
+  return {
+    ...mainConversation,
+    definition,
+    harness,
+    async conversation(key) {
+      if (key === undefined) return mainConversation;
+      if (typeof key !== 'string' || key.length === 0 || key.length > MAX_KEY_LENGTH || key === '__proto__') {
+        throw new Error(`Conversation key must be a string of 1-${MAX_KEY_LENGTH} characters`);
+      }
+      let pending = opened.get(key);
+      if (!pending) {
+        pending = open(key);
+        opened.set(key, pending);
+        pending.catch(() => opened.delete(key));
+      }
+      return pending;
+    },
+    async conversations() {
+      return Object.keys((await harness.snapshot(ConversationKeys, context))?.byKey ?? {}).sort();
     },
     close: () => harness.close(context),
   };

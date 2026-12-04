@@ -163,3 +163,87 @@ describe('startAgent', () => {
     await running.close();
   });
 });
+
+describe('conversations', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pico-conversations-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const Notes = defineState<{ owner: string }>({ name: 'test.notes', version: 1, initial: () => ({ owner: '' }) });
+
+  /** A response that records how many user turns the model saw, then answers. */
+  const counting = (turns: number[], text: string) => (ctx: { messages: { role: string }[] }) => {
+    turns.push(ctx.messages.filter((m) => m.role === 'user').length);
+    return answer(text);
+  };
+
+  it('keeps a separate transcript and state per key, across restarts', async () => {
+    const db = join(dir, 'agent.sqlite');
+    const turns: number[] = [];
+    const first = scriptedModels([counting(turns, 'a1'), counting(turns, 'b1'), counting(turns, 'main1')]);
+    let running = await startAgent(defineAgent({ name: 'c', model: first.model }), { storage: { sqlite: db }, models: first.models });
+
+    const alice = await running.conversation('alice');
+    const bob = await running.conversation('bob');
+    expect(await alice.ask('hi')).toEqual({ status: 'done', text: 'a1' });
+    expect(await bob.ask('hi')).toEqual({ status: 'done', text: 'b1' });
+    expect(await running.ask('hi')).toEqual({ status: 'done', text: 'main1' });
+    await alice.update(Notes, (n) => {
+      n.owner = 'alice';
+    });
+    expect(await bob.read(Notes)).toEqual({ owner: '' });
+    expect(await running.conversations()).toEqual(['alice', 'bob']);
+    await running.close();
+
+    const second = scriptedModels([counting(turns, 'a2')]);
+    running = await startAgent(defineAgent({ name: 'c', model: second.model }), { storage: { sqlite: db }, models: second.models });
+    const again = await running.conversation('alice');
+    expect(again.pi.id).toBe(alice.pi.id);
+    expect(await again.ask('back')).toEqual({ status: 'done', text: 'a2' });
+    expect(await again.read(Notes)).toEqual({ owner: 'alice' });
+    expect(await running.conversations()).toEqual(['alice', 'bob']);
+    await running.close();
+
+    expect(turns).toEqual([1, 1, 1, 2]); // each conversation saw only its own turns
+  });
+
+  it('gives tools the conversation they run in', async () => {
+    const owners: number[] = [];
+    const whoami = defineTool({
+      name: 'whoami',
+      description: 'Report the conversation',
+      parameters: obj({}),
+      replay: 'safe',
+      execute: async (_args, api) => {
+        owners.push(api.conversationId);
+        return { output: [{ type: 'text', text: 'ok' }] };
+      },
+    });
+    const scripted = scriptedModels([toolCalls(['whoami', {}]), answer('done'), toolCalls(['whoami', {}]), answer('done')]);
+    const running = await startAgent(defineAgent({ name: 't', model: scripted.model, tools: [whoami] }), {
+      storage: 'memory',
+      models: scripted.models,
+    });
+    const x = await running.conversation('x');
+    await x.ask('go');
+    await running.ask('go');
+    expect(owners).toEqual([x.pi.id, (await running.conversation()).pi.id]);
+    expect(owners[0]).not.toBe(owners[1]);
+    await running.close();
+  });
+
+  it('opens one conversation per key, even when opened concurrently', async () => {
+    const scripted = scriptedModels([]);
+    const running = await startAgent(defineAgent({ name: 'k', model: scripted.model }), { storage: 'memory', models: scripted.models });
+    const [a, b] = await Promise.all([running.conversation('same'), running.conversation('same')]);
+    expect(a).toBe(b);
+    expect(await running.conversations()).toEqual(['same']);
+    await expect(running.conversation('')).rejects.toThrow(/key/);
+    await expect(running.conversation('x'.repeat(257))).rejects.toThrow(/key/);
+    await running.close();
+  });
+});
