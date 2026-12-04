@@ -9,9 +9,8 @@ export default defineTool({
   replay: 'safe', // a read: rerunning it after a crash is harmless
   async execute(_args, api, context) {
     const devices = await api.services.home.list();
-    await api.commit(async (tx) => {
-      const snapshot = await tx.doc(HomeSnapshot, api.conversationId);
-      for (const d of devices) snapshot.devices[d.id] = { name: d.name, state: { ...d.state } };
+    await api.update(HomeSnapshot, (s) => {
+      for (const d of devices) s.devices[d.id] = { name: d.name, state: { ...d.state } };
     }, context);
     return { output: [{ type: 'text', text: JSON.stringify(devices) }] };
   },

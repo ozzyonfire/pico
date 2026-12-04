@@ -10,8 +10,8 @@ export default defineTool({
   async execute({ id }, api, context) {
     const device = await api.services.home.get(id);
     if (!device) return { output: [{ type: 'text', text: `No device named ${id}. Use list_devices.` }], isError: true };
-    await api.commit(async (tx) => {
-      (await tx.doc(HomeSnapshot, api.conversationId)).devices[id] = { name: device.name, state: { ...device.state } };
+    await api.update(HomeSnapshot, (s) => {
+      s.devices[id] = { name: device.name, state: { ...device.state } };
     }, context);
     return { output: [{ type: 'text', text: JSON.stringify(device) }] };
   },

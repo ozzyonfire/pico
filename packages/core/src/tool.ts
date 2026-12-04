@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { HookApi, ToolExecutionApi, ToolHookCall, ToolRegistration } from '@earendil-works/pi-durable';
+import type { HookApi, JsonObject, ToolExecutionApi, ToolHookCall, ToolRegistration, Tx } from '@earendil-works/pi-durable';
+import { readState, type State, stateDraft } from './state.ts';
 
 /**
  * What tools receive as `api.services`: clients and configuration supplied by `startAgent({ services })`, so tests can
@@ -15,13 +16,24 @@ import type { HookApi, ToolExecutionApi, ToolHookCall, ToolRegistration } from '
 // biome-ignore lint/suspicious/noEmptyInterface: augmented by projects
 export interface Services {}
 
-/** Pi's tool API plus the agent's services. */
-export type ToolApi<TDetails extends JsonValue = JsonValue, C extends JsonValue = JsonValue> = ToolExecutionApi<TDetails, C> & {
-  readonly services: Services;
-};
+/** Reads application state as seen from the calling conversation, whatever the state's scope. */
+export interface StateReader {
+  /** The state's value, or its initial value if never written. */
+  read<T extends JsonObject>(state: State<T>, context: Context): Promise<Readonly<T>>;
+}
 
-/** Pi's hook API plus the agent's services. */
-export type GuardApi = HookApi & { readonly services: Services };
+/** Pi's tool API plus the agent's services and state helpers. */
+export type ToolApi<TDetails extends JsonValue = JsonValue, C extends JsonValue = JsonValue> = ToolExecutionApi<TDetails, C> &
+  StateReader & {
+    readonly services: Services;
+    /** Change state in a commit of its own. */
+    update<T extends JsonObject>(state: State<T>, change: (draft: T) => void | Promise<void>, context: Context): Promise<void>;
+    /** The writable draft of `state` inside your own `api.commit(tx => ...)`, to change it with other writes. */
+    draft<T extends JsonObject>(tx: Tx, state: State<T>): Promise<T>;
+  };
+
+/** Pi's hook API plus the agent's services and a state reader. */
+export type GuardApi = HookApi & StateReader & { readonly services: Services };
 
 /** Why a guard refused a call; the model sees it as the tool's error result. */
 export type GuardResult = undefined | { readonly block: string };
@@ -73,13 +85,31 @@ export function defineTool<TParameters extends object, TDetails extends JsonValu
   return tool;
 }
 
-/** The Pi tool that runs `tool` with `services` added to its api. */
+/** Pi's tool api with Pico's additions. Pi's api is a plain object, documented as safe to spread. */
+function toolApi(api: ToolExecutionApi, services: Services): ToolApi {
+  return {
+    ...api,
+    services,
+    read: (state, context) => readState(api, state, api.conversationId, context),
+    update: (state, change, context) =>
+      api.commit(async (tx) => {
+        await change(await stateDraft(tx, state, api.conversationId));
+      }, context),
+    draft: (tx, state) => stateDraft(tx, state, api.conversationId),
+  };
+}
+
+/** Pi's hook api with Pico's additions. */
+export function guardApi(api: HookApi, services: Services): GuardApi {
+  return { ...api, services, read: (state, context) => readState(api, state, api.conversationId, context) };
+}
+
+/** The Pi tool that runs `tool` with Pico's additions to its api. */
 export function toPiTool(tool: PicoTool<any, any, any>, services: Services): ToolRegistration {
   const { guard: _guard, execute, cancel, ...rest } = tool;
   return {
     ...rest,
-    // Pi's api is a plain object, documented as safe to spread.
-    execute: (args, api, context) => execute(args, { ...api, services }, context),
-    ...(cancel ? { cancel: (args, api, context) => cancel(args, { ...api, services }, context) } : {}),
+    execute: (args, api, context) => execute(args, toolApi(api, services), context),
+    ...(cancel ? { cancel: (args, api, context) => cancel(args, toolApi(api, services), context) } : {}),
   } as ToolRegistration;
 }

@@ -7,7 +7,7 @@ import {
   section,
   ToolTask,
 } from '@earendil-works/pi-durable';
-import { type PicoTool, type Services, type ToolGuard, toPiTool } from './tool.ts';
+import { guardApi, type PicoTool, type Services, type ToolGuard, toPiTool } from './tool.ts';
 
 export interface AgentConfig {
   /** Lowercase name, such as "smart-home". Also the extension name stored in conversations. */
@@ -101,7 +101,7 @@ export function buildExtension(definition: AgentDefinition, services: Services):
   if (guards.size > 0) {
     hooks.push(
       hook(ToolTask, {
-        beforeTool: (call, api, context) => guards.get(call.name)?.(call, { ...api, services }, context),
+        beforeTool: (call, api, context) => guards.get(call.name)?.(call, guardApi(api, services), context),
       }),
     );
   }

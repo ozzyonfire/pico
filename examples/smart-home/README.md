@@ -17,7 +17,7 @@ In the chat, `/writes on|off` changes the write policy, `/devices` shows the las
 | `src/instructions.md` | The agent's instructions |
 | `src/tools/*.ts` | One tool per file. Each declares `replay`; `set_light` has a `guard`. They reach the home through `api.services.home` |
 | `src/services.ts` | Types `api.services` for this project |
-| `src/state.ts` | `defineState`: the write policy and the last-seen device snapshot |
+| `src/state.ts` | `defineState`: the write policy and the last-seen device snapshot, shared by every conversation (`scope: 'agent'`) |
 | `src/home.ts` | `HomeClient` interface and the simulated home |
 | `src/main.ts` | Terminal chat |
 | `test/agent.test.ts` | Tests with a scripted model: no network, credentials or hardware |
@@ -27,4 +27,3 @@ Crash and restart behaviour (`SIGKILL` mid-tool) is tested in [spikes/pi-durable
 ## Open design questions
 
 - **No Home Assistant client yet.** `HomeClient` is the seam for one.
-- **The write policy is per conversation.** State from `defineState` belongs to one conversation, so `/writes on` in one key leaves the others off. A household-wide policy needs agent-wide state, which Pico does not have yet.

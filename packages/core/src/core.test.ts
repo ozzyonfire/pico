@@ -37,6 +37,8 @@ describe('declarations', () => {
 
   it('rejects reserved state names', () => {
     expect(() => defineState({ name: 'pi.live', version: 1, initial: () => ({}) })).toThrow(/reserved/);
+    expect(() => defineState({ name: 'pico.conversation-keys', version: 1, initial: () => ({}) })).toThrow(/reserved/);
+    expect(() => defineState({ name: 'x', version: 1, initial: () => ({}), scope: 'global' as never })).toThrow(/scope/);
   });
 });
 
@@ -244,6 +246,62 @@ describe('conversations', () => {
     expect(await running.conversations()).toEqual(['same']);
     await expect(running.conversation('')).rejects.toThrow(/key/);
     await expect(running.conversation('x'.repeat(257))).rejects.toThrow(/key/);
+    await running.close();
+  });
+
+  it('shares agent state across conversations, in tools and guards too', async () => {
+    const db = join(dir, 'agent.sqlite');
+    const Policy = defineState<{ allowed: boolean }>({ name: 'test.policy', version: 1, initial: () => ({ allowed: false }), scope: 'agent' });
+    const Seen = defineState<{ count: number }>({ name: 'test.seen', version: 1, initial: () => ({ count: 0 }) });
+    const act = defineTool({
+      name: 'act',
+      description: 'Act if allowed',
+      parameters: obj({}),
+      replay: 'safe',
+      guard: async (_call, api, context) => ((await api.read(Policy, context)).allowed ? undefined : { block: 'not allowed' }),
+      execute: async (_args, api, context) => {
+        await api.update(Seen, (s) => {
+          s.count += 1;
+        }, context);
+        await api.commit(async (tx) => {
+          (await api.draft(tx, Policy)).allowed = false; // one use per approval
+        }, context);
+        return { output: [{ type: 'text', text: 'acted' }] };
+      },
+    });
+    const results: string[] = [];
+    const recordResult = (ctx: { messages: { role: string; content?: unknown }[] }) => {
+      const last = ctx.messages.at(-1);
+      results.push(last?.role === 'toolResult' ? JSON.stringify(last.content) : '');
+      return answer('ok');
+    };
+    const scripted = scriptedModels([toolCalls(['act', {}]), recordResult, toolCalls(['act', {}]), recordResult]);
+    let running = await startAgent(defineAgent({ name: 'p', model: scripted.model, tools: [act] }), {
+      storage: { sqlite: db },
+      models: scripted.models,
+    });
+    const alice = await running.conversation('alice');
+    const bob = await running.conversation('bob');
+
+    await alice.ask('act'); // blocked: nobody allowed it yet
+    await bob.update(Policy, (p) => {
+      p.allowed = true;
+    });
+    expect(await alice.read(Policy)).toEqual({ allowed: true }); // bob's change is alice's too
+    await alice.ask('act'); // allowed, and the tool turns the policy off again
+    expect(results[0]).toContain('not allowed');
+    expect(results[1]).toContain('acted');
+    expect(await running.read(Policy)).toEqual({ allowed: false });
+    expect(await alice.read(Seen)).toEqual({ count: 1 });
+    expect(await bob.read(Seen)).toEqual({ count: 0 }); // conversation state stays separate
+    await running.close();
+
+    const again = scriptedModels([]);
+    running = await startAgent(defineAgent({ name: 'p', model: again.model, tools: [act] }), { storage: { sqlite: db }, models: again.models });
+    await running.update(Policy, (p) => {
+      p.allowed = true;
+    });
+    expect(await (await running.conversation('bob')).read(Policy)).toEqual({ allowed: true });
     await running.close();
   });
 });

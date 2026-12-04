@@ -17,7 +17,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
-import { initialState, type State } from './state.ts';
+import { readState, type State, stateDraft } from './state.ts';
 import type { Services } from './tool.ts';
 
 export type StorageOption = 'memory' | { readonly sqlite: string } | Storage;
@@ -52,9 +52,9 @@ export interface AgentConversation {
   readonly pi: Conversation;
   /** Submit a message and wait for the final answer. */
   ask(message: string, options?: AskOptions): Promise<AskResult>;
-  /** Read the conversation's application state (its initial value if never written). */
+  /** Read application state as this conversation sees it (its initial value if never written). */
   read<T extends JsonObject>(state: State<T>): Promise<Readonly<T>>;
-  /** Change application state in one atomic commit. */
+  /** Change application state in one atomic commit. Agent-scoped state changes for every conversation. */
   update<T extends JsonObject>(state: State<T>, change: (draft: T) => void): Promise<void>;
 }
 
@@ -134,10 +134,10 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
       return { status: 'done', text };
     },
     async read(state) {
-      return (await harness.snapshot(state, conversation.id, context)) ?? initialState(state);
+      return readState(harness, state, conversation.id, context);
     },
     async update(state, change) {
-      await conversation.commit(async (tx) => change((await tx.doc(state, conversation.id)) as never), context);
+      await conversation.commit(async (tx) => change(await stateDraft(tx, state, conversation.id)), context);
     },
   });
 

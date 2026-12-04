@@ -50,7 +50,8 @@ describe('smart-home agent', () => {
     await running.ask('Turn on the kitchen light');
     expect(home.calls.set).toBe(0);
 
-    await running.update(HomePolicy, (p) => {
+    // The policy is household-wide: enabling it from another conversation enables it here too.
+    await (await running.conversation('parent')).update(HomePolicy, (p) => {
       p.allowWrites = true;
     });
     expect(await running.ask('Turn on the kitchen light')).toEqual({ status: 'done', text: 'The kitchen light is on.' });
