@@ -18,6 +18,8 @@ Status: keyed conversations route sessions; `serveAgent`/`pico serve` stream ove
 ## M3 — application primitives
 Skills, documents, lifecycle hooks and schedules. Validate recovery and idempotency. Candidates proven in M0: an approval helper (a tool that waits for a person, with an API endpoint to answer it) and scheduled reminders.
 
+Status: approvals are built (`defineTool({ approval })`, `approve`/`deny`, `approval_requested` events, `/approvals` endpoints, prompts in `pico dev`). Open: schedules (a Pico helper for reminders and recurring work), skills, documents, lifecycle hooks.
+
 ## M4 — extensions
 Channel SDK, subagents, deploy adapters and smart home example. Add independent universal UI integration after its protocol is defined.
 

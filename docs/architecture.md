@@ -28,6 +28,10 @@ Live progress comes from Pi's `pi.live` document, which Pi commits about every 1
 
 `serveAgent(running)` (and `pico serve`) exposes an agent over HTTP on `node:http`, with no dependencies: `POST /messages` or `POST /conversations/:key/messages` asks, answering JSON when done or Server-Sent Events while it runs (`Accept: text/event-stream`), and `GET` on the same paths returns recent history. A client that disconnects leaves its run going; posting again with the same `requestId` reattaches, and the stream starts with the answer's text so far. With `token`, every request needs `Authorization: Bearer <token>`; without one it listens only on loopback. `agentRequestListener` mounts the same API in a server of your own. WebSockets are not built: SSE covers server-to-client streaming, and asks are plain POSTs.
 
+## Approvals
+
+A tool with `approval` (`true`, or `{ when, message, timeoutMs }`) waits for a person before it runs. On a fresh call that needs approval, Pico records a pending approval in an agent-wide document (`pico.approvals`) and parks the call on a Pi signal until `timeoutMs` (default 24 hours): the call holds no process and survives restarts. `running.approvals()` lists what waits, and `approve(id)`/`deny(id, note)` deliver the decision as the signal; the woken call runs the tool, or tells the model it was denied (with the note) or that nobody answered. Streams emit `approval_requested`, the HTTP API has `GET /approvals` and `POST /approvals/:id`, and `pico dev` asks at the prompt. A `guard` refuses at once; an approval asks. The approval id is the tool call's task id.
+
 ## Security
 
 Bind dev server to loopback by default. Authenticate remote clients, scope actions by user and session, validate inputs, avoid arbitrary remote code execution, and treat loaded project code as trusted local code. Redact credentials from logs. Home automation defaults to read-only; write operations require explicit policy.

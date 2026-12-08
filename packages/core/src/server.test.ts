@@ -22,6 +22,8 @@ const slow = defineTool({
   },
 });
 
+const guardedEcho = defineTool({ ...echo, name: 'guarded_echo', approval: true });
+
 /** Parse an SSE body into [event, data] pairs. */
 function parseSse(body: string): [string, unknown][] {
   return body
@@ -45,7 +47,7 @@ describe('serveAgent', () => {
 
   async function serve(responses: Parameters<typeof scriptedModels>[0], token?: string) {
     const scripted = scriptedModels(responses);
-    running = await startAgent(defineAgent({ name: 'api', model: scripted.model, tools: [echo, slow] }), {
+    running = await startAgent(defineAgent({ name: 'api', model: scripted.model, tools: [echo, slow, guardedEcho] }), {
       storage: 'memory',
       models: scripted.models,
     });
@@ -104,6 +106,24 @@ describe('serveAgent', () => {
         { role: 'assistant', text: 'finished' },
       ],
     });
+  });
+
+  it('lists and answers approvals, and streams the request', async () => {
+    const url = await serve([toolCalls(['guarded_echo', { text: 'hi' }]), answer('approved and echoed')]);
+    const streamed = post(`${url}/messages`, { message: 'go' }, { accept: 'text/event-stream' }).then((r) => r.text());
+    let approvals: { id: string; tool: string }[] = [];
+    for (let i = 0; i < 250 && approvals.length === 0; i++) {
+      approvals = ((await (await fetch(`${url}/approvals`)).json()) as { approvals: typeof approvals }).approvals;
+      if (!approvals.length) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(approvals).toMatchObject([{ tool: 'guarded_echo' }]);
+    expect((await post(`${url}/approvals/${approvals[0]!.id}`, { approved: 'yes' })).status).toBe(400);
+    expect(await (await post(`${url}/approvals/${approvals[0]!.id}`, { approved: true })).json()).toEqual({ ok: true });
+    expect((await post(`${url}/approvals/${approvals[0]!.id}`, { approved: true })).status).toBe(404);
+
+    const events = parseSse(await streamed);
+    expect(events.find(([name]) => name === 'approval_requested')?.[1]).toMatchObject({ approval: { tool: 'guarded_echo' } });
+    expect(events.at(-1)).toEqual(['done', { result: { status: 'done', text: 'approved and echoed' } }]);
   });
 
   it('requires the token when one is set', async () => {

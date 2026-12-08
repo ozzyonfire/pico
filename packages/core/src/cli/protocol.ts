@@ -1,5 +1,6 @@
 // Messages between `pico dev` (the chat) and its agent process, over Node's IPC channel.
 
+import type { PendingApproval } from '../approval.ts';
 import type { AgentEvent } from '../events.ts';
 import type { AskResult } from '../runtime.ts';
 
@@ -15,6 +16,8 @@ export interface WorkerOptions {
 export type ToWorker =
   | { readonly type: 'ask'; readonly id: number; readonly key?: string; readonly message: string; readonly requestId: string }
   | { readonly type: 'conversations'; readonly id: number }
+  | { readonly type: 'approvals'; readonly id: number }
+  | { readonly type: 'decide'; readonly id: number; readonly approval: string; readonly approved: boolean; readonly note?: string }
   | { readonly type: 'close' };
 
 export type FromWorker =
@@ -23,4 +26,6 @@ export type FromWorker =
   | { readonly type: 'event'; readonly id: number; readonly event: AgentEvent }
   | { readonly type: 'result'; readonly id: number; readonly result: AskResult }
   | { readonly type: 'conversations'; readonly id: number; readonly keys: string[] }
+  | { readonly type: 'approvals'; readonly id: number; readonly approvals: PendingApproval[] }
+  | { readonly type: 'decided'; readonly id: number; readonly ok: boolean }
   | { readonly type: 'failed'; readonly id: number; readonly message: string };

@@ -1,6 +1,6 @@
 # Smart home reference agent
 
-A home assistant built on `@pico-agent/core`, running against a simulated home. It reads device state freely. It can change devices only after the household enables writes, and a write interrupted by a crash is never silently retried.
+A home assistant built on `@pico-agent/core`, running against a simulated home. It reads device state freely. It asks a person before changing a device unless the household has enabled writes, and a write interrupted by a crash is never silently retried.
 
 Sign in with a subscription once (credentials go to `~/.pico/credentials.json`), then chat with it from the repository root:
 
@@ -17,7 +17,7 @@ pnpm pico dev examples/smart-home --model openai-codex/gpt-6-sol
 PICO_MODEL=openai-codex/gpt-6-sol pnpm --filter @pico-agent/example-smart-home start
 ```
 
-In that chat, `/writes on|off` changes the write policy, `/devices` shows the last device states the agent saw, and `/as <key>` switches to the conversation for that key (`/as` alone goes back to the main one). Conversations and their state live in `.pico/smart-home.sqlite`, so quitting and starting again carries on where you left off.
+In that chat, `/writes on|off` changes the write policy (off: each change asks you `[y/N]` first), `/devices` shows the last device states the agent saw, and `/as <key>` switches to the conversation for that key (`/as` alone goes back to the main one). Conversations and their state live in `.pico/smart-home.sqlite`, so quitting and starting again carries on where you left off.
 
 ## Layout
 
@@ -25,7 +25,7 @@ In that chat, `/writes on|off` changes the write policy, `/devices` shows the la
 | --- | --- |
 | `src/agent.ts` | `defineAgent`: name and model. `loadAgent` adds `instructions.md` and `tools/` |
 | `src/instructions.md` | The agent's instructions |
-| `src/tools/*.ts` | One tool per file. Each declares `replay`; `set_light` has a `guard`. They reach the home through `api.services.home` |
+| `src/tools/*.ts` | One tool per file. Each declares `replay`; `set_light` asks for `approval` while writes are off. They reach the home through `api.services.home` |
 | `src/services.ts` | Types `api.services` for this project, and builds them for `pico dev` (a simulated home) |
 | `src/state.ts` | `defineState`: the write policy and the last-seen device snapshot, shared by every conversation (`scope: 'agent'`) |
 | `src/home.ts` | `HomeClient` interface and the simulated home |

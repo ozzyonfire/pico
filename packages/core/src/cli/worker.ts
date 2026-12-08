@@ -45,6 +45,14 @@ process.on('message', async (message: ToWorker) => {
     case 'conversations':
       send({ type: 'conversations', id: message.id, keys: await running.conversations() });
       return;
+    case 'approvals':
+      send({ type: 'approvals', id: message.id, approvals: await running.approvals() });
+      return;
+    case 'decide': {
+      const ok = message.approved ? await running.approve(message.approval, message.note) : await running.deny(message.approval, message.note);
+      send({ type: 'decided', id: message.id, ok });
+      return;
+    }
     case 'ask':
       try {
         const conversation = await running.conversation(message.key);

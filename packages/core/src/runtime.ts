@@ -19,6 +19,7 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
 import { FileCredentialStore } from './credentials.ts';
+import { ApprovalSignal, ApprovalsDoc, approvalId, type PendingApproval, toPending } from './approval.ts';
 import { type AgentEvent, LiveEvents } from './events.ts';
 import { readState, type State, stateDraft } from './state.ts';
 import type { Services } from './tool.ts';
@@ -92,6 +93,12 @@ export interface RunningAgent extends AgentConversation {
   conversation(key?: string): Promise<AgentConversation>;
   /** Keys of every keyed conversation, sorted. */
   conversations(): Promise<string[]>;
+  /** Tool calls waiting for a person, oldest first. */
+  approvals(): Promise<PendingApproval[]>;
+  /** Let a waiting call run. False when no call waits under `id` (answered, stopped or expired). */
+  approve(id: string, note?: string): Promise<boolean>;
+  /** Refuse a waiting call; the model is told, with `note` if given. False as for `approve`. */
+  deny(id: string, note?: string): Promise<boolean>;
   close(): Promise<void>;
 }
 
@@ -159,7 +166,7 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
       async ask(message, askOptions = {}) {
         const { onEvent } = askOptions;
         // Watch before submitting, so no progress is missed.
-        const events = onEvent ? new LiveEvents(onEvent) : undefined;
+        const events = onEvent ? new LiveEvents((event) => emitWithApprovals(event, onEvent)) : undefined;
         const watch = events ? await harness.watchDoc(LiveDoc, conversation.id, context) : undefined;
         watch?.start(async (call) => {
           if (call.kind === 'value') events!.update(call.value);
@@ -225,6 +232,36 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
     return wrap(key, conversation);
   }
 
+  const keyOf = async () => {
+    const byKey = (await harness.snapshot(ConversationKeys, context))?.byKey ?? {};
+    const keys = new Map(Object.entries(byKey).map(([key, id]) => [id, key]));
+    return (id: ConversationId) => keys.get(id as unknown as number);
+  };
+  async function pendingApproval(id: string): Promise<PendingApproval | undefined> {
+    const stored = (await harness.snapshot(ApprovalsDoc, context))?.pending[id];
+    return stored && toPending(id, stored, await keyOf());
+  }
+  // A waiting tool call that recorded an approval is a question for a person: say so after the wait itself.
+  function emitWithApprovals(event: AgentEvent, onEvent: (event: AgentEvent) => void): void {
+    onEvent(event);
+    if (event.type !== 'tool_waiting') return;
+    void pendingApproval(approvalId(event.taskId as never)).then(
+      (approval) => approval && onEvent({ type: 'approval_requested', approval }),
+      () => {},
+    );
+  }
+  async function decide(id: string, approved: boolean, note: string | undefined): Promise<boolean> {
+    if (!/^\d+$/.test(id)) return false;
+    const value = note === undefined ? { approved } : { approved, note };
+    const result = await harness.signal(Number(id) as never, ApprovalSignal, 'approval', value, context);
+    if (result === 'delivered') return true;
+    // Nothing waits under this id any more: drop a record its call left behind.
+    await harness.commit(async (tx) => {
+      delete (await tx.doc(ApprovalsDoc)).pending[id];
+    }, context);
+    return false;
+  }
+
   const mainConversation = wrap(undefined, main);
   harness.resume();
 
@@ -249,6 +286,15 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
     async conversations() {
       return Object.keys((await harness.snapshot(ConversationKeys, context))?.byKey ?? {}).sort();
     },
+    async approvals() {
+      const pending = (await harness.snapshot(ApprovalsDoc, context))?.pending ?? {};
+      const key = await keyOf();
+      return Object.entries(pending)
+        .map(([id, stored]) => toPending(id, stored, key))
+        .sort((a, b) => a.requestedAt - b.requestedAt);
+    },
+    approve: (id, note) => decide(id, true, note),
+    deny: (id, note) => decide(id, false, note),
     close: () => harness.close(context),
   };
 }

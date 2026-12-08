@@ -27,11 +27,17 @@ const policy = await current.read(HomePolicy);
 console.log(`smart-home on ${agent.model.provider}/${agent.model.modelId}. Writes are ${policy.allowWrites ? 'on' : 'off'}.`);
 console.log('Commands: /as [key], /writes on|off, /devices, /quit\n');
 
+// The async iterator buffers lines that arrive while an answer is pending (rl.question() would drop them).
+const lines = rl[Symbol.asyncIterator]();
+const nextLine = async () => {
+  const next = await lines.next();
+  return next.done ? '' : next.value;
+};
+
 rl.setPrompt('> ');
 rl.prompt();
 try {
-  // The async iterator buffers lines that arrive while an answer is pending (rl.question() would drop them).
-  for await (const raw of rl) {
+  for await (const raw of { [Symbol.asyncIterator]: () => lines }) {
     const line = raw.trim();
     if (!line) {
       rl.prompt();
@@ -65,6 +71,12 @@ try {
       else if (event.type === 'message_start') process.stdout.write('\n');
       else if (event.type === 'text_reset') process.stdout.write('\n[retrying]\n');
       else if (event.type === 'tool_start') process.stdout.write(`${dim(`[${event.name}]`)}\n`);
+      else if (event.type === 'approval_requested') {
+        // With writes off, set_light waits for a person. The answer is the next line typed.
+        process.stdout.write(`${event.approval.message} [y/N] `);
+        const yes = /^y(es)?$/i.test((await nextLine()).trim());
+        await (yes ? running.approve(event.approval.id) : running.deny(event.approval.id));
+      }
       else if (event.type === 'done') {
         if (event.result.status === 'done') process.stdout.write('\n');
         else console.log(`(no answer: ${event.result.detail ?? event.result.reason})`);

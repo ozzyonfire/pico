@@ -16,6 +16,15 @@ async function start(script: Parameters<typeof scriptedModels>[0]) {
   return { home, running };
 }
 
+async function waitForApproval(running: Awaited<ReturnType<typeof start>>['running']) {
+  for (let i = 0; i < 250; i++) {
+    const pending = await running.approvals();
+    if (pending.length) return pending;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('no approval requested');
+}
+
 describe('smart-home agent', () => {
   it('ships its instructions in the system prompt', async () => {
     let system = '';
@@ -39,24 +48,38 @@ describe('smart-home agent', () => {
     await running.close();
   });
 
-  it('refuses writes until the household enables them', async () => {
+  it('asks a person before changing a device, unless writes are enabled', async () => {
     const { home, running } = await start([
       toolCalls(['set_light', { id: 'light.kitchen', on: true }]),
-      answer('Writes are disabled.'),
+      answer('Not changed.'),
       toolCalls(['set_light', { id: 'light.kitchen', on: true }]),
       answer('The kitchen light is on.'),
+      toolCalls(['set_light', { id: 'light.kitchen', on: false }]),
+      answer('The kitchen light is off.'),
     ]);
 
-    await running.ask('Turn on the kitchen light');
+    // Writes off: the call waits for a person, who says no.
+    let asked = running.ask('Turn on the kitchen light');
+    const [first] = await waitForApproval(running);
+    expect(first?.message).toBe('Turn on light.kitchen?');
+    await running.deny(first!.id, 'not now');
+    await asked;
     expect(home.calls.set).toBe(0);
 
-    // The policy is household-wide: enabling it from another conversation enables it here too.
+    // Asked again, a person says yes.
+    asked = running.ask('Turn on the kitchen light');
+    const [second] = await waitForApproval(running);
+    await running.approve(second!.id);
+    expect(await asked).toEqual({ status: 'done', text: 'The kitchen light is on.' });
+    expect(home.calls.set).toBe(1);
+
+    // The policy is household-wide: enabling writes from another conversation means no more questions here.
     await (await running.conversation('parent')).update(HomePolicy, (p) => {
       p.allowWrites = true;
     });
-    expect(await running.ask('Turn on the kitchen light')).toEqual({ status: 'done', text: 'The kitchen light is on.' });
-    expect(home.calls.set).toBe(1);
-    expect((await home.get('light.kitchen'))?.state.on).toBe(true);
+    expect(await running.ask('Turn it off')).toEqual({ status: 'done', text: 'The kitchen light is off.' });
+    expect(home.calls.set).toBe(2);
+    expect((await home.get('light.kitchen'))?.state.on).toBe(false);
     await running.close();
   });
 

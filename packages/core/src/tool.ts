@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { HookApi, JsonObject, ToolExecutionApi, ToolHookCall, ToolRegistration, Tx } from '@earendil-works/pi-durable';
+import { type ApprovalPolicy, approvalId, forget, withApproval } from './approval.ts';
 import { readState, type State, stateDraft } from './state.ts';
 
 /**
@@ -59,6 +60,12 @@ export type PicoTool<TParameters extends object = object, TDetails extends JsonV
 > & {
   readonly replay: 'safe' | 'unsafe';
   readonly guard?: ToolGuard;
+  /**
+   * Wait for a person to approve a call before it runs (`true`: every call). The call holds no process while it waits
+   * and survives restarts; `RunningAgent.approvals()` lists it and `approve()`/`deny()` answer it. Unlike `guard`,
+   * which refuses at once, this asks.
+   */
+  readonly approval?: true | ApprovalPolicy<Args<TParameters>, ToolApi<TDetails, C>>;
   execute(args: Args<TParameters>, api: ToolApi<TDetails, C>, context: Context): ReturnType<PiExecute<TParameters, TDetails, C>>;
   cancel?(args: Args<TParameters>, api: ToolApi<TDetails, C>, context: Context): Promise<void>;
 };
@@ -80,6 +87,10 @@ export function defineTool<TParameters extends object, TDetails extends JsonValu
   }
   if (tool.replay !== 'safe' && tool.replay !== 'unsafe') {
     throw new Error(`Tool "${tool.name}" must declare replay: "safe" or "unsafe"`);
+  }
+  const timeoutMs = typeof tool.approval === 'object' ? tool.approval.timeoutMs : undefined;
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+    throw new Error(`Tool "${tool.name}" approval timeoutMs must be a positive number`);
   }
   Object.defineProperty(tool, TOOL_BRAND, { value: true });
   return tool;
@@ -106,10 +117,23 @@ export function guardApi(api: HookApi, services: Services): GuardApi {
 
 /** The Pi tool that runs `tool` with Pico's additions to its api. */
 export function toPiTool(tool: PicoTool<any, any, any>, services: Services): ToolRegistration {
-  const { guard: _guard, execute, cancel, ...rest } = tool;
+  const { guard: _guard, approval, execute, cancel, ...rest } = tool;
+  const picoApi = (api: ToolExecutionApi) => toolApi(api, services);
+  const run = (args: any, api: ToolExecutionApi, context: Context) => execute(args, picoApi(api), context);
+  if (!approval) {
+    return {
+      ...rest,
+      execute: run,
+      ...(cancel ? { cancel: (args, api, context) => cancel(args, picoApi(api), context) } : {}),
+    } as ToolRegistration;
+  }
   return {
     ...rest,
-    execute: (args, api, context) => execute(args, toolApi(api, services), context),
-    ...(cancel ? { cancel: (args, api, context) => cancel(args, toolApi(api, services), context) } : {}),
+    execute: withApproval(tool.name, approval === true ? {} : approval, (args, _api, context) => execute(args, _api, context), picoApi),
+    // A call stopped while it waits no longer needs an answer.
+    cancel: async (args, api, context) => {
+      await forget(api, approvalId(api.taskId), context);
+      await cancel?.(args, picoApi(api), context);
+    },
   } as ToolRegistration;
 }

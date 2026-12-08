@@ -4,14 +4,16 @@ import { HomePolicy, HomeSnapshot } from '../state.ts';
 
 export default defineTool({
   name: 'set_light',
-  description: 'Turn a light on or off. Only works when the household has enabled writes.',
+  description: 'Turn a light on or off. Unless the household has enabled writes, a person must approve each change first.',
   parameters: obj({ id: str({ description: 'Light id, for example light.kitchen' }), on: bool() }),
   // A write: never silently rerun after a crash. The model is told the call was interrupted instead.
   replay: 'unsafe',
-  // The approval boundary. Runs before the call is recorded, so a refused call never touches the home.
-  async guard(_call, api, context) {
-    const policy = await api.read(HomePolicy, context);
-    return policy.allowWrites ? undefined : { block: 'Writes are disabled. The household must enable them first.' };
+  // The approval boundary: with writes off, a person approves each change. The call waits, holding no process and
+  // surviving restarts, until someone answers; the home is not touched before then.
+  approval: {
+    when: async (_args, api, context) => !(await api.read(HomePolicy, context)).allowWrites,
+    message: ({ id, on }) => `Turn ${on ? 'on' : 'off'} ${id}?`,
+    timeoutMs: 10 * 60 * 1000,
   },
   async execute({ id, on }, api, context) {
     // Saved before the external call, so any retry of this call reuses the same key.

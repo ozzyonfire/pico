@@ -6,6 +6,7 @@
 // sends the rest of the final answer, so the text events always add up to the answer.
 
 import type { LiveState } from '@earendil-works/pi-durable';
+import type { PendingApproval } from './approval.ts';
 
 export type AgentEvent =
   /** More text of the message the model is writing. */
@@ -17,6 +18,10 @@ export type AgentEvent =
   /** A model request failed and will be tried again. */
   | { readonly type: 'retry'; readonly attempt: number; readonly error?: string }
   | { readonly type: 'tool_start'; readonly callId: string; readonly name: string }
+  /** A tool call is waiting (for a person, a signal or a time) and holds no process meanwhile. */
+  | { readonly type: 'tool_waiting'; readonly callId: string; readonly name: string; readonly taskId: number }
+  /** A tool call waits for a person: answer with `approve(approval.id)` or `deny(approval.id)`. */
+  | { readonly type: 'approval_requested'; readonly approval: PendingApproval }
   | { readonly type: 'tool_end'; readonly callId: string; readonly name: string };
 
 type Block = { readonly type: string; readonly text?: unknown };
@@ -36,6 +41,7 @@ export class LiveEvents {
   #retried = new Set<string>();
   readonly #tools = new Map<string, boolean>(); // callId → done
   readonly #names = new Map<string, string>();
+  readonly #waiting = new Set<string>(); // callIds whose current wait was reported
 
   constructor(emit: (event: AgentEvent) => void) {
     this.#emit = emit;
@@ -65,6 +71,11 @@ export class LiveEvents {
         this.#names.set(slot.callId, slot.name);
         this.#emit({ type: 'tool_start', callId: slot.callId, name: slot.name });
       }
+      const waiting = slot.status === 'sleeping' || slot.status === 'waiting';
+      if (waiting && !this.#waiting.has(slot.callId) && slot.taskId !== undefined) {
+        this.#waiting.add(slot.callId);
+        this.#emit({ type: 'tool_waiting', callId: slot.callId, name: slot.name, taskId: Number(slot.taskId) });
+      } else if (!waiting) this.#waiting.delete(slot.callId);
       if (slot.status === 'done' && done !== true) this.#emit({ type: 'tool_end', callId: slot.callId, name: slot.name });
       this.#tools.set(slot.callId, slot.status === 'done');
     }

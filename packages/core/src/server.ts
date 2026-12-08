@@ -6,6 +6,8 @@
 //   GET  /messages?limit=50                the main conversation's latest messages: { messages }
 //   POST /conversations/:key/messages      the same, for the conversation of a key (created on first use)
 //   GET  /conversations/:key/messages
+//   GET  /approvals                        tool calls waiting for a person: { approvals }
+//   POST /approvals/:id                    answer one: { approved, note? } → { ok } (404 if nothing waits under id)
 //
 // A POST answers with JSON ({ result }) once the answer is done, or, with `Accept: text/event-stream`, streams the
 // agent's events as SSE (`event: text`, `event: tool_start`, ...) and ends with `event: done` ({ result }).
@@ -85,6 +87,21 @@ async function route(running: RunningAgent, req: IncomingMessage, res: ServerRes
   if (parts.length === 1 && parts[0] === 'conversations') {
     allow(method, 'GET');
     return sendJson(res, 200, { keys: await running.conversations() });
+  }
+
+  if (parts.length === 1 && parts[0] === 'approvals') {
+    allow(method, 'GET');
+    return sendJson(res, 200, { approvals: await running.approvals() });
+  }
+  if (parts.length === 2 && parts[0] === 'approvals') {
+    allow(method, 'POST');
+    const body = await readJson(req);
+    const { approved, note } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+    if (typeof approved !== 'boolean') throw new HttpError(400, 'approved must be true or false');
+    if (note !== undefined && (typeof note !== 'string' || note.length > 2000)) throw new HttpError(400, 'note must be a string of up to 2000 characters');
+    const ok = approved ? await running.approve(parts[1]!, note) : await running.deny(parts[1]!, note);
+    if (!ok) throw new HttpError(404, 'Nothing is waiting for approval under that id');
+    return sendJson(res, 200, { ok });
   }
 
   let key: string | undefined;

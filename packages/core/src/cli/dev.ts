@@ -11,6 +11,7 @@ import { existsSync, type FSWatcher, watch } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
+import type { PendingApproval } from '../approval.ts';
 import type { AgentEvent } from '../events.ts';
 import type { AskResult } from '../runtime.ts';
 import type { FromWorker, ToWorker, WorkerOptions } from './protocol.ts';
@@ -22,6 +23,12 @@ const RESTART_DEBOUNCE_MS = 150;
 const tty = process.stdout.isTTY;
 const dim = (text: string) => (tty ? `\x1b[2m${text}\x1b[22m` : text);
 const red = (text: string) => (tty ? `\x1b[31m${text}\x1b[39m` : text);
+
+/** `path` relative to the working directory when it is inside it, else absolute. */
+function shortPath(path: string): string {
+  const rel = relative(process.cwd(), path);
+  return rel && !rel.startsWith('..') ? rel : path;
+}
 
 /** The agent directory: `dir`, or its src/ when the agent lives there (a project made by `pico new`). */
 export function resolveAgentDir(dir: string): string {
@@ -53,7 +60,7 @@ class Agent {
   #ready: Promise<void> = Promise.resolve();
   #nextId = 1;
   readonly #pending = new Map<number, Pending>();
-  readonly #replies = new Map<number, (keys: string[]) => void>();
+  readonly #replies = new Map<number, (value: any) => void>();
 
   readonly options: WorkerOptions;
   readonly log: (line: string) => void;
@@ -86,7 +93,7 @@ class Agent {
           this.log(
             dim(
               `${reason ? `[${reason}] ` : ''}${message.name} on ${message.model}` +
-                ` · tools: ${message.tools.join(', ') || 'none'} · ${relative(process.cwd(), message.storage) || message.storage}`,
+                ` · tools: ${message.tools.join(', ') || 'none'} · ${shortPath(message.storage)}`,
             ),
           );
           for (const pending of this.#pending.values()) child.send(pending.ask); // asks a crash interrupted
@@ -111,6 +118,14 @@ class Agent {
           return;
         case 'conversations':
           this.#replies.get(message.id)?.(message.keys);
+          this.#replies.delete(message.id);
+          return;
+        case 'approvals':
+          this.#replies.get(message.id)?.(message.approvals);
+          this.#replies.delete(message.id);
+          return;
+        case 'decided':
+          this.#replies.get(message.id)?.(message.ok);
           this.#replies.delete(message.id);
       }
     });
@@ -157,13 +172,25 @@ class Agent {
     });
   }
 
-  async conversations(): Promise<string[]> {
+  conversations(): Promise<string[]> {
+    return this.#request<string[]>((id) => ({ type: 'conversations', id }), []);
+  }
+
+  approvals(): Promise<PendingApproval[]> {
+    return this.#request<PendingApproval[]>((id) => ({ type: 'approvals', id }), []);
+  }
+
+  decide(approval: string, approved: boolean, note?: string): Promise<boolean> {
+    return this.#request<boolean>((id) => ({ type: 'decide', id, approval, approved, ...(note ? { note } : {}) }), false);
+  }
+
+  async #request<T>(message: (id: number) => ToWorker, fallback: T): Promise<T> {
     await this.#ready;
-    if (this.#state !== 'ready' || !this.#child) return [];
+    if (this.#state !== 'ready' || !this.#child) return fallback;
     const id = this.#nextId++;
-    return new Promise((resolve) => {
+    return new Promise<T>((resolve) => {
       this.#replies.set(id, resolve);
-      this.#child!.send({ type: 'conversations', id } satisfies ToWorker);
+      this.#child!.send(message(id));
     });
   }
 }
@@ -235,6 +262,9 @@ export async function devCommand(args: string[]): Promise<void> {
       if (line === '/help') {
         log(`/as [key]        switch to the conversation for key (none: the main one)
 /conversations   list conversation keys
+/approvals       list tool calls waiting for approval
+/approve <id>    let a waiting call run
+/deny <id> [why] refuse it; the agent is told why
 /restart         restart the agent
 /quit            leave`);
       } else if (line === '/as' || line.startsWith('/as ')) {
@@ -243,12 +273,19 @@ export async function devCommand(args: string[]): Promise<void> {
       } else if (line === '/conversations') {
         const keys = await agent.conversations();
         log(keys.length ? keys.join('\n') : dim('no keyed conversations yet'));
+      } else if (line === '/approvals') {
+        const pending = await agent.approvals();
+        log(pending.length ? pending.map(describeApproval).join('\n') : dim('nothing waits for approval'));
+      } else if (line.startsWith('/approve ') || line.startsWith('/deny ')) {
+        const [command, id, ...why] = line.split(/\s+/);
+        const ok = await agent.decide(id!, command === '/approve', why.join(' ') || undefined);
+        log(ok ? dim(command === '/approve' ? 'approved' : 'denied') : red(`Nothing waits for approval under ${id}.`));
       } else if (line === '/restart') {
         await agent.restart('restarted');
       } else if (line.startsWith('/')) {
         log(red(`Unknown command ${line.split(' ')[0]}; /help lists them.`));
       } else {
-        await chat(agent, key, line);
+        await chat(agent, key, line, () => lines.next().then((r) => (r.done ? undefined : r.value)));
         await applyChanges();
       }
       prompt();
@@ -261,7 +298,21 @@ export async function devCommand(args: string[]): Promise<void> {
   }
 }
 
-async function chat(agent: Agent, key: string | undefined, line: string): Promise<void> {
+function describeApproval(approval: PendingApproval): string {
+  const where = approval.conversation === undefined ? '' : ` (conversation "${approval.conversation}")`;
+  return `${approval.id}  ${approval.message}${dim(where)}`;
+}
+
+/** Ask the person at the terminal; empty or anything but y/yes denies. */
+async function askApproval(agent: Agent, approval: PendingApproval, nextLine: () => Promise<string | undefined>): Promise<void> {
+  process.stdout.write(`${approval.message} [y/N] `);
+  const answer = (await nextLine())?.trim().toLowerCase();
+  const approved = answer === 'y' || answer === 'yes';
+  const ok = await agent.decide(approval.id, approved);
+  process.stdout.write(ok ? dim(approved ? '[approved]\n' : '[denied]\n') : red('[already answered]\n'));
+}
+
+async function chat(agent: Agent, key: string | undefined, line: string, nextLine: () => Promise<string | undefined>): Promise<void> {
   let atLineStart = true;
   const write = (text: string) => {
     if (!text) return;
@@ -284,6 +335,10 @@ async function chat(agent: Agent, key: string | undefined, line: string): Promis
       } else if (event.type === 'tool_start') {
         newline();
         write(`${dim(`[${event.name}]`)}\n`);
+      } else if (event.type === 'approval_requested') {
+        newline();
+        // Answered while the ask is pending: the chat loop is waiting on this ask, so the next line is the answer.
+        void askApproval(agent, event.approval, nextLine).catch(() => {});
       }
     });
     newline();
