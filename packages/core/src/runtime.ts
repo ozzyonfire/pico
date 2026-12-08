@@ -17,6 +17,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
+import { FileCredentialStore } from './credentials.ts';
 import { readState, type State, stateDraft } from './state.ts';
 import type { Services } from './tool.ts';
 
@@ -25,7 +26,10 @@ export type StorageOption = 'memory' | { readonly sqlite: string } | Storage;
 export interface StartOptions {
   /** Default: SQLite at `.pico/<agent name>.sqlite`. Only one process may open a store at a time. */
   readonly storage?: StorageOption;
-  /** Default: every built-in pi-ai provider, with credentials from the environment. */
+  /**
+   * Default: every built-in pi-ai provider, with credentials saved by `pico login` (~/.pico/credentials.json), or else
+   * from the environment, such as ANTHROPIC_API_KEY.
+   */
   readonly models?: Models;
   readonly context?: Context;
   readonly onReport?: (report: Report) => void;
@@ -110,7 +114,7 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   registry.install(buildExtension(definition, options.services ?? ({} as Services)));
 
   const storage = await openStorage(options.storage, definition.name);
-  const harness = await Harness.open(storage, { models: options.models ?? builtinModels(), registry, onReport: options.onReport }, context);
+  const harness = await Harness.open(storage, { models: options.models ?? builtinModels({ credentials: new FileCredentialStore() }), registry, onReport: options.onReport }, context);
   const model = options.model === undefined ? definition.model : parseModel(options.model);
   const agent = { model, instructions: definition.instructions ?? null, maxTurns: definition.maxTurns };
   const main = await harness.root(context, { agent });

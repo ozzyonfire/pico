@@ -2,9 +2,17 @@
 
 A home assistant built on `@pico-agent/core`, running against a simulated home. It reads device state freely. It can change devices only after the household enables writes, and a write interrupted by a crash is never silently retried.
 
+Sign in with a subscription once (credentials go to `~/.pico/credentials.json`), then pick a model from that provider:
+
+```sh
+pnpm pico login openai-codex      # ChatGPT Plus/Pro; `pnpm pico` lists the other providers
+PICO_MODEL=openai-codex/gpt-6-sol pnpm --filter @pico-agent/example-smart-home start
+```
+
+Or use an API key:
+
 ```sh
 ANTHROPIC_API_KEY=... pnpm --filter @pico-agent/example-smart-home start
-PICO_MODEL=openai/gpt-6-sol OPENAI_API_KEY=... pnpm --filter @pico-agent/example-smart-home start
 ```
 
 In the chat, `/writes on|off` changes the write policy, `/devices` shows the last device states the agent saw, and `/as <key>` switches to the conversation for that key (`/as` alone goes back to the main one). Conversations and their state live in `.pico/smart-home.sqlite`, so quitting and starting again carries on where you left off.

@@ -1,7 +1,8 @@
 // Chat with the smart-home agent in a terminal, against a simulated home.
 //
-//   ANTHROPIC_API_KEY=... pnpm --filter @pico-agent/example-smart-home start
-//   PICO_MODEL=openai/gpt-6-sol pnpm ... start     (any "provider/modelId" pi-ai knows)
+//   pnpm pico login openai-codex                     sign in with ChatGPT (or another subscription), once
+//   PICO_MODEL=openai-codex/gpt-6-sol pnpm --filter @pico-agent/example-smart-home start
+//   ANTHROPIC_API_KEY=... pnpm --filter @pico-agent/example-smart-home start   (or an API key; the default model)
 //
 // Conversations are stored in .pico/smart-home.sqlite: quit, start again, and they carry on. `/as <key>` switches to
 // the conversation for that key (a user or chat id, in a real channel); `/as` goes back to the main one.
