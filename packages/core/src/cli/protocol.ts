@@ -1,0 +1,26 @@
+// Messages between `pico dev` (the chat) and its agent process, over Node's IPC channel.
+
+import type { AgentEvent } from '../events.ts';
+import type { AskResult } from '../runtime.ts';
+
+export interface WorkerOptions {
+  readonly dir: string;
+  /** Overrides the agent's model. */
+  readonly model?: string;
+  /** SQLite path; default `<storageDir>/<agent name>.sqlite`. */
+  readonly storage?: string;
+  readonly storageDir: string;
+}
+
+export type ToWorker =
+  | { readonly type: 'ask'; readonly id: number; readonly key?: string; readonly message: string; readonly requestId: string }
+  | { readonly type: 'conversations'; readonly id: number }
+  | { readonly type: 'close' };
+
+export type FromWorker =
+  | { readonly type: 'ready'; readonly name: string; readonly model: string; readonly tools: string[]; readonly storage: string }
+  | { readonly type: 'load_error'; readonly message: string }
+  | { readonly type: 'event'; readonly id: number; readonly event: AgentEvent }
+  | { readonly type: 'result'; readonly id: number; readonly result: AskResult }
+  | { readonly type: 'conversations'; readonly id: number; readonly keys: string[] }
+  | { readonly type: 'failed'; readonly id: number; readonly message: string };

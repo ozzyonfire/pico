@@ -8,6 +8,8 @@ Status: tool execution, persistence, document watches and SIGKILL recovery are d
 ## M1 — developer experience
 Typed declarations, deterministic filesystem discovery, CLI scaffold, configuration diagnostics, local persistence. A new project should start with one command after model credentials are configured.
 
+Status: typed declarations, file discovery, services, local SQLite persistence and the CLI's first commands are built. `pico new` scaffolds a project, `pico dev` runs an agent directory in a child process with a streaming chat and restarts it when files change (an answer a crash interrupted is finished by the next process), and `pico login` signs in to model providers. Open: configuration diagnostics, and a published package so `pico new` stops linking to a checkout.
+
 ## M2 — connectivity
 HTTP/WebSocket streaming, session routing, reconnect snapshots, authentication, terminal client.
 

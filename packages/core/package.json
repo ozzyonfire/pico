@@ -3,6 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "pico": "./src/cli/main.ts"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",

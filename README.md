@@ -6,25 +6,39 @@ Pico is an experimental, filesystem-first TypeScript framework for building pers
 
 ## Status
 
-Early development; nothing is published. `@pico-agent/core` is a thin layer over Pi Durable 1.7.0. File discovery and the CLI are not built yet, so agents are wired with explicit imports. See [examples/smart-home](examples/smart-home/README.md).
+Early development; nothing is published. `@pico-agent/core` is a thin layer over Pi Durable 1.8.0. An agent is a directory:
+
+```
+my-agent/src/
+  agent.ts            defineAgent({ name, model })
+  instructions.md     the system prompt
+  tools/*.ts          one defineTool({ ... }) per file; replay: 'safe' | 'unsafe' is required
+  services.ts         optional: clients the tools get as api.services
+```
 
 ```ts
-// agent.ts
-import { defineAgent, defineTool, startAgent } from '@pico-agent/core';
+// src/tools/get-weather.ts
+import { defineTool } from '@pico-agent/core';
 import { obj, str } from '@pico-agent/core/schema';
 
-const getWeather = defineTool({
+export default defineTool({
   name: 'get_weather',
   description: 'Current weather for a city',
   parameters: obj({ city: str() }),
-  replay: 'safe', // required: may this call rerun after a crash?
-  execute: async ({ city }) => ({ output: [{ type: 'text', text: await lookup(city) }] }),
+  replay: 'safe', // may this call rerun after a crash?
+  execute: async ({ city }, api) => ({ output: [{ type: 'text', text: await api.services.weather.now(city) }] }),
 });
-
-const agent = defineAgent({ name: 'weather', model: 'anthropic/claude-sonnet-5-5', instructions: 'Be brief.', tools: [getWeather] });
-const running = await startAgent(agent); // SQLite in .pico/weather.sqlite; resumes unfinished work
-console.log(await running.ask('Is it raining in Oslo?'));
 ```
+
+From this checkout:
+
+```sh
+pnpm pico login openai-codex          # sign in with ChatGPT once (or set an API key such as ANTHROPIC_API_KEY)
+pnpm pico new ../my-agent             # scaffold a project, then: cd ../my-agent && pnpm install && pnpm dev
+pnpm pico dev examples/smart-home     # chat with an agent; it restarts when you save a file
+```
+
+`pico dev` streams answers, shows tool calls, keeps conversations in `.pico/<name>.sqlite`, and switches between keyed conversations with `/as <key>`. To embed an agent in your own code, `loadAgent(dir)` and `startAgent(agent)` give `ask`, `stream`, `conversation(key)` and typed state; see [examples/smart-home](examples/smart-home/README.md).
 
 ## Goals
 

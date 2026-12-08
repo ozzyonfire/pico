@@ -1,46 +1,31 @@
-// A first piece of the `pico` CLI: sign in to model providers.
-//
-//   pnpm pico login [provider]   sign in (ChatGPT/Codex, Claude, Copilot, ...) and save to ~/.pico/credentials.json
-//   pnpm pico logout <provider>
-//   pnpm pico status             which providers have saved credentials
+// pico login / logout / status: sign in to model providers.
 
 import { createInterface } from 'node:readline/promises';
 import { builtinModels, builtinProviders } from '@earendil-works/pi-ai/providers/all';
-import { FileCredentialStore, type LoginInteraction, login } from './credentials.ts';
+import { FileCredentialStore, type LoginInteraction, login } from '../credentials.ts';
 
 const store = new FileCredentialStore();
 const models = builtinModels({ credentials: store });
 const oauthProviders = builtinProviders().flatMap((p) => (p.auth.oauth ? [{ id: p.id, name: p.auth.oauth.name }] : []));
 
-async function main(args: string[]): Promise<void> {
-  const [command, provider] = args;
-  switch (command) {
-    case 'login':
-      return runLogin(provider);
-    case 'logout':
-      if (!provider) throw new Error('Usage: pico logout <provider>');
-      await models.logout(provider);
-      console.log(`Removed the saved credential for ${provider}.`);
-      return;
-    case 'status': {
-      const saved = await store.list();
-      if (saved.length === 0) console.log(`No saved credentials in ${store.path}.`);
-      for (const { providerId, type } of saved) console.log(`${providerId.padEnd(20)} ${type === 'oauth' ? 'signed in' : 'API key'}`);
-      return;
-    }
-    default:
-      console.log(`Usage: pico <command>
-
-  login [provider]   Sign in and save the credential to ${store.path}
-  logout <provider>  Remove a saved credential
-  status             List saved credentials
-
-Providers you can sign in to:
-${oauthProviders.map((p) => `  ${p.id.padEnd(20)} ${p.name}`).join('\n')}`);
-  }
+export async function logoutCommand(provider: string | undefined): Promise<void> {
+  if (!provider) throw new Error('Usage: pico logout <provider>');
+  await models.logout(provider);
+  console.log(`Removed the saved credential for ${provider}.`);
 }
 
-async function runLogin(requested: string | undefined): Promise<void> {
+export async function statusCommand(): Promise<void> {
+  const saved = await store.list();
+  if (saved.length === 0) console.log(`No saved credentials in ${store.path}.`);
+  for (const { providerId, type } of saved) console.log(`${providerId.padEnd(20)} ${type === 'oauth' ? 'signed in' : 'API key'}`);
+}
+
+export const loginHelp = () => `Providers you can sign in to:
+${oauthProviders.map((p) => `  ${p.id.padEnd(20)} ${p.name}`).join('\n')}`;
+
+export const credentialsPath = () => store.path;
+
+export async function loginCommand(requested: string | undefined): Promise<void> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     let providerId = requested;
@@ -49,7 +34,7 @@ async function runLogin(requested: string | undefined): Promise<void> {
       providerId = oauthProviders[Number(await rl.question(`Choose 1-${oauthProviders.length}: `)) - 1]?.id;
     }
     if (!providerId || !oauthProviders.some((p) => p.id === providerId)) {
-      throw new Error(`Unknown provider "${providerId ?? ''}". Run "pico" to see the list.`);
+      throw new Error(`Unknown provider "${providerId ?? ''}". Run "pico help" to see the list.`);
     }
 
     const interaction: LoginInteraction = {
@@ -75,8 +60,3 @@ async function runLogin(requested: string | undefined): Promise<void> {
     rl.close();
   }
 }
-
-main(process.argv.slice(2)).catch((error) => {
-  console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
-});

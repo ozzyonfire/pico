@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+// The `pico` command.
+
+// node:sqlite warns that it is experimental on every start; Pico depends on it knowingly. Drop that one warning before
+// anything loads it (commands are imported dynamically below, after this runs).
+const printWarning = process.listeners('warning');
+process.removeAllListeners('warning');
+process.on('warning', (warning) => {
+  if (warning.name === 'ExperimentalWarning' && /SQLite/.test(warning.message)) return;
+  for (const listener of printWarning) listener(warning);
+});
+
+const USAGE = `Usage: pico <command>
+
+  dev [dir] [--model provider/id] [--storage path]
+                     Chat with the agent in dir (default: .), restarting it when its files change
+  new <dir>          Create an agent project in dir
+  login [provider]   Sign in to a model provider and save the credential
+  logout <provider>  Remove a saved credential
+  status             List saved credentials
+  help               Show this help`;
+
+async function main([command, ...args]: string[]): Promise<void> {
+  switch (command) {
+    case 'dev':
+      return (await import('./dev.ts')).devCommand(args);
+    case 'new':
+      return (await import('./new.ts')).newCommand(args);
+    case 'login':
+      return (await import('./login.ts')).loginCommand(args[0]);
+    case 'logout':
+      return (await import('./login.ts')).logoutCommand(args[0]);
+    case 'status':
+      return (await import('./login.ts')).statusCommand();
+    case undefined:
+    case 'help':
+    case '--help':
+    case '-h': {
+      const login = await import('./login.ts');
+      console.log(`${USAGE}\n\nCredentials are saved in ${login.credentialsPath()}.\n${login.loginHelp()}`);
+      return;
+    }
+    default:
+      throw new Error(`Unknown command "${command}". Run "pico help".`);
+  }
+}
+
+main(process.argv.slice(2)).catch((error) => {
+  console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+});
