@@ -3,7 +3,7 @@
 ## M0 — upstream spike
 Pin a tested Pi Durable revision. Demonstrate tool execution, persisted sessions, document watches and restart recovery. Document storage and licensing constraints.
 
-Status: tool execution, persistence, document watches and SIGKILL recovery are demonstrated against 1.7.0 in [spikes/pi-durable](../spikes/pi-durable/README.md). Open items: schedules and signals, upgrading stored data across Pi versions, and license review.
+Status: tool execution, persistence, document watches and SIGKILL recovery are demonstrated in [spikes/pi-durable](../spikes/pi-durable/README.md), now on 1.8.0. Stores written by earlier Pi versions are kept as fixtures (`packages/core/test/fixtures/storage/`) and must open with the installed one, so each Pi bump is tested against them; 1.7.0 → 1.8.0 upgraded its SQLite schema automatically. Open items: schedules and signals, and license review.
 
 ## M1 — developer experience
 Typed declarations, deterministic filesystem discovery, CLI scaffold, configuration diagnostics, local persistence. A new project should start with one command after model credentials are configured.

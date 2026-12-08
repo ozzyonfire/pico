@@ -1,8 +1,8 @@
 # M0 spike: Pi Durable
 
-A read-only smart-home agent written **directly against `@earendil-works/pi-durable` 1.7.0**, with no Pico layer, plus tests for the M0 checklist. It uses a simulated home and pi-ai's faux model provider, so it needs no network, credentials or hardware.
+A read-only smart-home agent written **directly against `@earendil-works/pi-durable`**, with no Pico layer, plus tests for the M0 checklist. It uses a simulated home and pi-ai's faux model provider, so it needs no network, credentials or hardware.
 
-Pinned revision: `@earendil-works/pi-durable`, `pi-ai`, `pi-schema`, `chord` all at **1.7.0** (MIT). 1.8.0 was published on 2026-12-03 and has not been evaluated.
+Pinned revision: `@earendil-works/pi-durable`, `pi-ai`, `pi-schema`, `chord` all at **1.8.0** (MIT). The spike was written against 1.7.0; 1.8.0 needed no changes here or in `@pico-agent/core`.
 
 ```sh
 pnpm test    # from the repo root
