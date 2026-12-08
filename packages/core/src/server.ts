@@ -8,6 +8,11 @@
 //   GET  /conversations/:key/messages
 //   GET  /approvals                        tool calls waiting for a person: { approvals }
 //   POST /approvals/:id                    answer one: { approved, note? } → { ok } (404 if nothing waits under id)
+//   GET  /schedules                        pending schedules: { schedules }
+//   POST /schedules                        { message, at? | inMs?, key?, conversation? } → { schedule }
+//   DELETE /schedules/:id                  cancel one → { ok } (404 if none is pending under id)
+//   GET  /events                           SSE of what the agent does on its own: `event: delivery` (a schedule
+//                                          delivered; follow its answer by POSTing its message and requestId)
 //
 // A POST answers with JSON ({ result }) once the answer is done, or, with `Accept: text/event-stream`, streams the
 // agent's events as SSE (`event: text`, `event: tool_start`, ...) and ends with `event: done` ({ result }).
@@ -104,6 +109,36 @@ async function route(running: RunningAgent, req: IncomingMessage, res: ServerRes
     return sendJson(res, 200, { ok });
   }
 
+  if (parts.length === 1 && parts[0] === 'schedules') {
+    if (method === 'GET') return sendJson(res, 200, { schedules: await running.schedules() });
+    allow(method, 'POST');
+    const body = await readJson(req);
+    if (typeof body !== 'object' || body === null) throw new HttpError(400, 'Body must be a JSON object');
+    const { message, at, inMs, key, conversation } = body as Record<string, unknown>;
+    if (typeof message !== 'string' || message.length > MAX_MESSAGE_CHARS) throw new HttpError(400, `message must be a string of up to ${MAX_MESSAGE_CHARS} characters`);
+    if (at !== undefined && typeof at !== 'number' && typeof at !== 'string') throw new HttpError(400, 'at must be epoch milliseconds or an ISO time');
+    if (inMs !== undefined && typeof inMs !== 'number') throw new HttpError(400, 'inMs must be a number');
+    if (conversation !== undefined && typeof conversation !== 'string') throw new HttpError(400, 'conversation must be a key');
+    const when = typeof at === 'string' ? new Date(at) : at;
+    if (when instanceof Date && Number.isNaN(when.getTime())) throw new HttpError(400, 'at is not a valid time');
+    const target = await open(running, conversation);
+    try {
+      const schedule = await target.schedule({ message, ...(when === undefined ? {} : { at: when }), ...(inMs === undefined ? {} : { inMs }), ...(key === undefined ? {} : { key: key as string }) });
+      return sendJson(res, 200, { schedule });
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (parts.length === 2 && parts[0] === 'schedules') {
+    allow(method, 'DELETE');
+    if (!(await running.cancelSchedule(parts[1]!))) throw new HttpError(404, 'No schedule is pending under that id');
+    return sendJson(res, 200, { ok: true });
+  }
+  if (parts.length === 1 && parts[0] === 'events') {
+    allow(method, 'GET');
+    return streamEvents(running, req, res);
+  }
+
   let key: string | undefined;
   if (parts.length === 1 && parts[0] === 'messages') key = undefined;
   else if (parts.length === 3 && parts[0] === 'conversations' && parts[2] === 'messages') key = parts[1];
@@ -156,6 +191,28 @@ async function streamAsk(conversation: AgentConversation, message: string, reque
     clearInterval(keepalive);
     res.end();
   }
+}
+
+async function streamEvents(running: RunningAgent, req: IncomingMessage, res: ServerResponse) {
+  const stop = await running.onDelivery((delivery) => {
+    if (!res.destroyed) res.write(`event: delivery\ndata: ${JSON.stringify(delivery)}\n\n`);
+  });
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  res.write(': connected\n\n');
+  const keepalive = setInterval(() => {
+    if (!res.destroyed) res.write(': keepalive\n\n');
+  }, KEEPALIVE_MS);
+  await new Promise<void>((resolve) => {
+    req.socket.once('close', resolve);
+    res.once('close', resolve);
+  });
+  clearInterval(keepalive);
+  await stop();
 }
 
 function allow(method: string, expected: string): void {

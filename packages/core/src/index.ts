@@ -2,6 +2,7 @@ export { type AgentConfig, type AgentDefinition, defineAgent, isAgentDefinition,
 export { type Credential, type CredentialStore, FileCredentialStore, type LoginInteraction, login, picoHome } from './credentials.ts';
 export { AgentLoadError, type LoadIssue, loadAgent, loadServices, type ServicesFactory } from './load.ts';
 export { type ApprovalPolicy, type PendingApproval } from './approval.ts';
+export { type Delivery, type RecurringSchedule, type ScheduledMessage, type ScheduleOptions, type Weekday } from './schedule.ts';
 export { type AgentEvent } from './events.ts';
 export { type AgentConversation, type AskOptions, type AskResult, type HistoryMessage, type RunningAgent, type StreamEvent, type StartOptions, type StorageOption, startAgent } from './runtime.ts';
 export {

@@ -3,6 +3,7 @@
 import type { PendingApproval } from '../approval.ts';
 import type { AgentEvent } from '../events.ts';
 import type { AskResult } from '../runtime.ts';
+import type { Delivery, ScheduledMessage } from '../schedule.ts';
 
 export interface WorkerOptions {
   readonly dir: string;
@@ -18,6 +19,8 @@ export type ToWorker =
   | { readonly type: 'conversations'; readonly id: number }
   | { readonly type: 'approvals'; readonly id: number }
   | { readonly type: 'decide'; readonly id: number; readonly approval: string; readonly approved: boolean; readonly note?: string }
+  | { readonly type: 'schedules'; readonly id: number }
+  | { readonly type: 'cancel_schedule'; readonly id: number; readonly schedule: string }
   | { readonly type: 'close' };
 
 export type FromWorker =
@@ -28,4 +31,7 @@ export type FromWorker =
   | { readonly type: 'conversations'; readonly id: number; readonly keys: string[] }
   | { readonly type: 'approvals'; readonly id: number; readonly approvals: PendingApproval[] }
   | { readonly type: 'decided'; readonly id: number; readonly ok: boolean }
+  | { readonly type: 'schedules'; readonly id: number; readonly schedules: ScheduledMessage[] }
+  /** A schedule delivered its message: the agent is answering it on its own. */
+  | { readonly type: 'delivery'; readonly delivery: Delivery }
   | { readonly type: 'failed'; readonly id: number; readonly message: string };

@@ -96,4 +96,28 @@ describe('smart-home agent', () => {
     expect(toolResult).toContain('No device named light.garage');
     await running.close();
   });
+  it('does things later, on its own, and lists what is scheduled', async () => {
+    let prompt = '';
+    const { home, running } = await start([
+      toolCalls(['do_later', { what: 'Turn on light.kitchen.', inMinutes: 0.005 }]),
+      answer('I will turn it on shortly.'),
+      (ctx) => {
+        prompt = JSON.stringify(ctx.messages.filter((m) => m.role === 'user').at(-1)?.content);
+        return toolCalls(['set_light', { id: 'light.kitchen', on: true }]);
+      },
+      answer('Turned on the kitchen light, as scheduled.'),
+    ]);
+    await running.update(HomePolicy, (p) => {
+      p.allowWrites = true;
+    });
+    const delivered = new Promise((resolve) => void running.onDelivery(resolve));
+    expect(await running.ask('Turn on the kitchen light in a moment')).toMatchObject({ status: 'done' });
+    await delivered;
+    for (let i = 0; i < 250 && home.calls.set === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(prompt).toContain('Scheduled earlier: Turn on light.kitchen.');
+    expect(home.calls.set).toBe(1);
+    // The evening check is declared in agent.ts, so it is always scheduled.
+    expect((await running.schedules()).map((s) => s.recurring)).toEqual(['evening-check']);
+    await running.close();
+  });
 });

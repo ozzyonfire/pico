@@ -14,6 +14,7 @@ import { parseArgs } from 'node:util';
 import type { PendingApproval } from '../approval.ts';
 import type { AgentEvent } from '../events.ts';
 import type { AskResult } from '../runtime.ts';
+import type { Delivery, ScheduledMessage } from '../schedule.ts';
 import type { FromWorker, ToWorker, WorkerOptions } from './protocol.ts';
 
 const WORKER = new URL('./worker.ts', import.meta.url);
@@ -64,6 +65,8 @@ class Agent {
 
   readonly options: WorkerOptions;
   readonly log: (line: string) => void;
+  /** Called when a schedule delivers: the agent is answering on its own. */
+  onDelivery: (delivery: Delivery) => void = () => {};
 
   constructor(options: WorkerOptions, log: (line: string) => void) {
     this.options = options;
@@ -120,6 +123,13 @@ class Agent {
           this.#replies.get(message.id)?.(message.keys);
           this.#replies.delete(message.id);
           return;
+        case 'delivery':
+          this.onDelivery(message.delivery);
+          return;
+        case 'schedules':
+          this.#replies.get(message.id)?.(message.schedules);
+          this.#replies.delete(message.id);
+          return;
         case 'approvals':
           this.#replies.get(message.id)?.(message.approvals);
           this.#replies.delete(message.id);
@@ -162,10 +172,11 @@ class Agent {
     await this.start(reason);
   }
 
-  async ask(key: string | undefined, message: string, onEvent: (event: AgentEvent) => void): Promise<AskResult> {
+  /** With the `requestId` of a run already going (a schedule's delivery), follows that run instead of asking again. */
+  async ask(key: string | undefined, message: string, onEvent: (event: AgentEvent) => void, requestId: string = randomUUID()): Promise<AskResult> {
     await this.#ready;
     if (this.#state !== 'ready' || !this.#child) throw new Error('The agent is not running; fix the error above and save.');
-    const ask = { type: 'ask', id: this.#nextId++, message, requestId: randomUUID(), ...(key === undefined ? {} : { key }) } as const;
+    const ask = { type: 'ask', id: this.#nextId++, message, requestId, ...(key === undefined ? {} : { key }) } as const;
     return new Promise<AskResult>((resolve, reject) => {
       this.#pending.set(ask.id, { ask, onEvent, resolve, reject });
       this.#child!.send(ask);
@@ -178,6 +189,14 @@ class Agent {
 
   approvals(): Promise<PendingApproval[]> {
     return this.#request<PendingApproval[]>((id) => ({ type: 'approvals', id }), []);
+  }
+
+  schedules(): Promise<ScheduledMessage[]> {
+    return this.#request<ScheduledMessage[]>((id) => ({ type: 'schedules', id }), []);
+  }
+
+  cancelSchedule(schedule: string): Promise<boolean> {
+    return this.#request<boolean>((id) => ({ type: 'cancel_schedule', id, schedule }), false);
   }
 
   decide(approval: string, approved: boolean, note?: string): Promise<boolean> {
@@ -247,6 +266,24 @@ export async function devCommand(args: string[]): Promise<void> {
     timer = setTimeout(applyChanges, RESTART_DEBOUNCE_MS);
   });
 
+  // One answer on screen at a time: the person's, or one the agent gives on its own when a schedule delivers.
+  let turn: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = turn.then(run, run);
+    turn = next.catch(() => {});
+    return next;
+  };
+  agent.onDelivery = (delivery) => {
+    void exclusive(async () => {
+      if (tty) process.stdout.write('\r\x1b[K'); // clear the prompt line
+      const where = delivery.conversation === undefined ? '' : ` in "${delivery.conversation}"`;
+      log(dim(`[${delivery.recurring ? `schedule ${delivery.recurring}` : 'scheduled'}${where}: ${delivery.message}]`));
+      // No inline approval prompt: the chat loop owns the next typed line. /approve answers instead.
+      await chat(agent, delivery.conversation, delivery.message, undefined, delivery.requestId);
+      prompt();
+    });
+  };
+
   log(dim(`pico dev ${relative(process.cwd(), dir) || '.'} · /help for commands`));
   await agent.start();
   prompt();
@@ -265,6 +302,8 @@ export async function devCommand(args: string[]): Promise<void> {
 /approvals       list tool calls waiting for approval
 /approve <id>    let a waiting call run
 /deny <id> [why] refuse it; the agent is told why
+/schedules       list scheduled messages
+/cancel <id>     cancel one
 /restart         restart the agent
 /quit            leave`);
       } else if (line === '/as' || line.startsWith('/as ')) {
@@ -280,12 +319,18 @@ export async function devCommand(args: string[]): Promise<void> {
         const [command, id, ...why] = line.split(/\s+/);
         const ok = await agent.decide(id!, command === '/approve', why.join(' ') || undefined);
         log(ok ? dim(command === '/approve' ? 'approved' : 'denied') : red(`Nothing waits for approval under ${id}.`));
+      } else if (line === '/schedules') {
+        const pending = await agent.schedules();
+        log(pending.length ? pending.map(describeSchedule).join('\n') : dim('nothing is scheduled'));
+      } else if (line.startsWith('/cancel ')) {
+        const id = line.slice('/cancel '.length).trim();
+        log((await agent.cancelSchedule(id)) ? dim('cancelled') : red(`Nothing is scheduled under ${id}.`));
       } else if (line === '/restart') {
         await agent.restart('restarted');
       } else if (line.startsWith('/')) {
         log(red(`Unknown command ${line.split(' ')[0]}; /help lists them.`));
       } else {
-        await chat(agent, key, line, () => lines.next().then((r) => (r.done ? undefined : r.value)));
+        await exclusive(() => chat(agent, key, line, () => lines.next().then((r) => (r.done ? undefined : r.value))));
         await applyChanges();
       }
       prompt();
@@ -296,6 +341,14 @@ export async function devCommand(args: string[]): Promise<void> {
     rl.close();
     await agent.stop();
   }
+}
+
+function describeSchedule(schedule: ScheduledMessage): string {
+  const notes = [
+    schedule.recurring && `recurring "${schedule.recurring}"`,
+    schedule.conversation !== undefined && `conversation "${schedule.conversation}"`,
+  ].filter(Boolean);
+  return `${schedule.id}  ${new Date(schedule.at).toLocaleString()}  ${schedule.message}${notes.length ? dim(` (${notes.join(', ')})`) : ''}`;
 }
 
 function describeApproval(approval: PendingApproval): string {
@@ -312,7 +365,13 @@ async function askApproval(agent: Agent, approval: PendingApproval, nextLine: ()
   process.stdout.write(ok ? dim(approved ? '[approved]\n' : '[denied]\n') : red('[already answered]\n'));
 }
 
-async function chat(agent: Agent, key: string | undefined, line: string, nextLine: () => Promise<string | undefined>): Promise<void> {
+async function chat(
+  agent: Agent,
+  key: string | undefined,
+  line: string,
+  nextLine: (() => Promise<string | undefined>) | undefined,
+  requestId?: string,
+): Promise<void> {
   let atLineStart = true;
   const write = (text: string) => {
     if (!text) return;
@@ -337,10 +396,14 @@ async function chat(agent: Agent, key: string | undefined, line: string, nextLin
         write(`${dim(`[${event.name}]`)}\n`);
       } else if (event.type === 'approval_requested') {
         newline();
-        // Answered while the ask is pending: the chat loop is waiting on this ask, so the next line is the answer.
-        void askApproval(agent, event.approval, nextLine).catch(() => {});
+        if (nextLine) {
+          // Answered while the ask is pending: the chat loop is waiting on this ask, so the next line is the answer.
+          void askApproval(agent, event.approval, nextLine).catch(() => {});
+        } else {
+          write(dim(`[waiting for approval: ${event.approval.message} · /approve ${event.approval.id} or /deny ${event.approval.id}]\n`));
+        }
       }
-    });
+    }, requestId);
     newline();
     if (result.status === 'unanswered') write(`${red(`(no answer: ${result.detail ?? result.reason})`)}\n`);
   } catch (error) {

@@ -2,6 +2,8 @@ import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { HookApi, JsonObject, ToolExecutionApi, ToolHookCall, ToolRegistration, Tx } from '@earendil-works/pi-durable';
 import { type ApprovalPolicy, approvalId, forget, withApproval } from './approval.ts';
+import { keyLookup } from './keys.ts';
+import { addSchedule, cancelIn, listSchedules, type ScheduledMessage, type ScheduleOptions } from './schedule.ts';
 import { readState, type State, stateDraft } from './state.ts';
 
 /**
@@ -31,6 +33,15 @@ export type ToolApi<TDetails extends JsonValue = JsonValue, C extends JsonValue 
     update<T extends JsonObject>(state: State<T>, change: (draft: T) => void | Promise<void>, context: Context): Promise<void>;
     /** The writable draft of `state` inside your own `api.commit(tx => ...)`, to change it with other writes. */
     draft<T extends JsonObject>(tx: Tx, state: State<T>): Promise<T>;
+    /**
+     * Send this conversation a message later, so the agent speaks first then, as for a reminder. It holds no process
+     * while it waits and survives restarts.
+     */
+    schedule(options: ScheduleOptions, context: Context): Promise<ScheduledMessage>;
+    /** This conversation's pending schedules, soonest first. */
+    schedules(context: Context): Promise<ScheduledMessage[]>;
+    /** Cancel one of this conversation's schedules. False when none is pending under `id`. */
+    cancelSchedule(id: string, context: Context): Promise<boolean>;
   };
 
 /** Pi's hook API plus the agent's services and a state reader. */
@@ -107,6 +118,12 @@ function toolApi(api: ToolExecutionApi, services: Services): ToolApi {
         await change(await stateDraft(tx, state, api.conversationId));
       }, context),
     draft: (tx, state) => stateDraft(tx, state, api.conversationId),
+    async schedule(options, context) {
+      const scheduled = await api.commit((tx) => addSchedule(tx, api.conversationId, options, api.now()), context);
+      return { ...scheduled, conversation: (await keyLookup(api, context))(api.conversationId) };
+    },
+    schedules: (context) => listSchedules(api, context, api.conversationId),
+    cancelSchedule: (id, context) => api.commit((tx) => cancelIn(tx, id, api.conversationId), context),
   };
 }
 

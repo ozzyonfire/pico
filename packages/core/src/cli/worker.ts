@@ -27,6 +27,7 @@ try {
   process.exit(0);
 }
 
+await running.onDelivery((delivery) => send({ type: 'delivery', delivery }));
 send({ type: 'ready', name: running.definition.name, model: running.model, tools: running.definition.tools.map((t) => t.name), storage });
 
 let closing = false;
@@ -47,6 +48,12 @@ process.on('message', async (message: ToWorker) => {
       return;
     case 'approvals':
       send({ type: 'approvals', id: message.id, approvals: await running.approvals() });
+      return;
+    case 'schedules':
+      send({ type: 'schedules', id: message.id, schedules: await running.schedules() });
+      return;
+    case 'cancel_schedule':
+      send({ type: 'decided', id: message.id, ok: await running.cancelSchedule(message.schedule) });
       return;
     case 'decide': {
       const ok = message.approved ? await running.approve(message.approval, message.note) : await running.deny(message.approval, message.note);

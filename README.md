@@ -39,7 +39,7 @@ pnpm pico dev examples/smart-home     # chat with an agent; it restarts when you
 pnpm pico serve examples/smart-home   # HTTP API with streaming (SSE) on 127.0.0.1:3000
 ```
 
-`pico dev` streams answers, shows tool calls, keeps conversations in `.pico/<name>.sqlite`, and switches between keyed conversations with `/as <key>`. To embed an agent in your own code, `loadAgent(dir)` and `startAgent(agent)` give `ask`, `stream`, `conversation(key)` and typed state; see [examples/smart-home](examples/smart-home/README.md).
+`pico dev` streams answers, shows tool calls, keeps conversations in `.pico/<name>.sqlite`, and switches between keyed conversations with `/as <key>`. Tools can wait for a person (`approval`), and agents can act on their own later: a tool calls `api.schedule({ message, inMs })`, or the agent declares `schedules: [{ name, daily: '07:30', message }]`. To embed an agent in your own code, `loadAgent(dir)` and `startAgent(agent)` give `ask`, `stream`, `conversation(key)` and typed state; see [examples/smart-home](examples/smart-home/README.md).
 
 ## Goals
 

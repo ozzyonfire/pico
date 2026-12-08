@@ -8,6 +8,7 @@ import {
   section,
   ToolTask,
 } from '@earendil-works/pi-durable';
+import { type RecurringSchedule, ScheduleTask, toCadence } from './schedule.ts';
 import { guardApi, type PicoTool, type Services, type ToolGuard, toPiTool } from './tool.ts';
 
 export interface AgentConfig {
@@ -27,6 +28,11 @@ export interface AgentConfig {
   readonly hooks?: readonly HookRegistration[];
   /** Escape hatch: Pi task definitions (`defineTask`) the agent's tools create, such as a reminder that sleeps. */
   readonly tasks?: readonly AnyTask[];
+  /**
+   * Messages the agent receives on a cadence, so it can act on its own: `{ name, daily: "07:30", message }` or
+   * `{ name, every: "1h", message }`. Matched to the running schedules by name on every start.
+   */
+  readonly schedules?: readonly RecurringSchedule[];
 }
 
 /** A validated agent. Plain data: nothing runs until `startAgent`. */
@@ -39,6 +45,7 @@ export interface AgentDefinition {
   readonly prompt: Readonly<Record<string, string>>;
   readonly hooks: readonly HookRegistration[];
   readonly tasks: readonly AnyTask[];
+  readonly schedules: readonly RecurringSchedule[];
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]*$/;
@@ -52,8 +59,8 @@ export function isAgentDefinition(value: unknown): value is AgentDefinition {
 
 /** The config that `defineAgent` turns into `definition`, for merging in more parts. */
 export function toConfig(definition: AgentDefinition): AgentConfig {
-  const { name, model, instructions, maxTurns, tools, prompt, hooks, tasks } = definition;
-  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, tasks };
+  const { name, model, instructions, maxTurns, tools, prompt, hooks, tasks, schedules } = definition;
+  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, tasks, schedules };
 }
 
 export function parseModel(model: string): ModelRef {
@@ -80,6 +87,13 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
       throw new Error(`Tool "${tool.name}" must declare replay: "safe" or "unsafe" (use defineTool)`);
     }
   }
+  const schedules = config.schedules ?? [];
+  const names = new Set<string>();
+  for (const schedule of schedules) {
+    toCadence(schedule);
+    if (names.has(schedule.name)) throw new Error(`Agent "${name}" has two schedules named "${schedule.name}"`);
+    names.add(schedule.name);
+  }
   const prompt = config.prompt ?? {};
   if ('instructions' in prompt) throw new Error(`Prompt section "instructions" is reserved; use the instructions option`);
 
@@ -92,6 +106,7 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
     prompt,
     hooks: config.hooks ?? [],
     tasks: config.tasks ?? [],
+    schedules,
   };
   Object.defineProperty(definition, AGENT_BRAND, { value: true });
   return Object.freeze(definition);
@@ -116,6 +131,6 @@ export function buildExtension(definition: AgentDefinition, services: Services):
     tools: definition.tools.map((tool) => toPiTool(tool, services)),
     sections: Object.entries(definition.prompt).map(([key, text]) => section(key, () => text)),
     hooks,
-    tasks: definition.tasks,
+    tasks: [ScheduleTask, ...definition.tasks],
   });
 }

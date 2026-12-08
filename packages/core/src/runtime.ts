@@ -7,7 +7,6 @@ import {
   type Conversation,
   type ConversationId,
   createRegistry,
-  defineDoc,
   type EntryRecord,
   Harness,
   type JsonObject,
@@ -21,6 +20,19 @@ import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
 import { FileCredentialStore } from './credentials.ts';
 import { ApprovalSignal, ApprovalsDoc, approvalId, type PendingApproval, toPending } from './approval.ts';
 import { type AgentEvent, LiveEvents } from './events.ts';
+import { ConversationKeys, keyLookup } from './keys.ts';
+import {
+  addSchedule,
+  cancelIn,
+  type Delivery,
+  listSchedules,
+  reconcileIn,
+  type ScheduledMessage,
+  type ScheduleOptions,
+  SchedulesDoc,
+  toCadence,
+  toDelivery,
+} from './schedule.ts';
 import { readState, type State, stateDraft } from './state.ts';
 import type { Services } from './tool.ts';
 
@@ -78,6 +90,8 @@ export interface AgentConversation {
   read<T extends JsonObject>(state: State<T>): Promise<Readonly<T>>;
   /** Change application state in one atomic commit. Agent-scoped state changes for every conversation. */
   update<T extends JsonObject>(state: State<T>, change: (draft: T) => void): Promise<void>;
+  /** Send this conversation a message later, so the agent speaks first then. Survives restarts. */
+  schedule(options: ScheduleOptions): Promise<ScheduledMessage>;
 }
 
 export interface RunningAgent extends AgentConversation {
@@ -99,17 +113,22 @@ export interface RunningAgent extends AgentConversation {
   approve(id: string, note?: string): Promise<boolean>;
   /** Refuse a waiting call; the model is told, with `note` if given. False as for `approve`. */
   deny(id: string, note?: string): Promise<boolean>;
+  /** Pending schedules of every conversation (one-off and recurring), soonest first. */
+  schedules(): Promise<ScheduledMessage[]>;
+  /**
+   * Cancel a pending schedule. False when none is pending under `id`. A recurring schedule declared in the code comes
+   * back on the next start; remove it from the code to stop it for good.
+   */
+  cancelSchedule(id: string): Promise<boolean>;
+  /**
+   * Call `listener` for each schedule that delivers from now on, so a client can show what the agent does on its own:
+   * follow the answer with `(await conversation(d.conversation)).ask(d.message, { requestId: d.requestId })`. Returns
+   * a function that stops listening.
+   */
+  onDelivery(listener: (delivery: Delivery) => void): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }
 
-/** Maps conversation keys to Pi conversation ids. Session-scoped: one per store. */
-const ConversationKeys = defineDoc<{ byKey: Record<string, number> }>({
-  kind: 'pico.conversation-keys',
-  version: 1,
-  scope: 'session',
-  initial: () => ({ byKey: {} }),
-  checkpointWhen: () => false,
-});
 
 const MAX_KEY_LENGTH = 256;
 
@@ -205,9 +224,26 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
       async update(state, change) {
         await conversation.commit(async (tx) => change(await stateDraft(tx, state, conversation.id)), context);
       },
+      async schedule(options) {
+        const scheduled = await conversation.commit((tx) => addSchedule(tx, conversation.id, options, Date.now()), context);
+        return { ...scheduled, conversation: key };
+      },
     };
     return self;
   };
+
+  function opening(key: string): Promise<AgentConversation> {
+    if (typeof key !== 'string' || key.length === 0 || key.length > MAX_KEY_LENGTH || key === '__proto__') {
+      return Promise.reject(new Error(`Conversation key must be a string of 1-${MAX_KEY_LENGTH} characters`));
+    }
+    let pending = opened.get(key);
+    if (!pending) {
+      pending = open(key);
+      opened.set(key, pending);
+      pending.catch(() => opened.delete(key));
+    }
+    return pending;
+  }
 
   // Opening a key is check-then-create, so opens of one key are serialized here; this process is the store's only
   // writer. Each key is configured once per process, like the main conversation on start.
@@ -232,11 +268,7 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
     return wrap(key, conversation);
   }
 
-  const keyOf = async () => {
-    const byKey = (await harness.snapshot(ConversationKeys, context))?.byKey ?? {};
-    const keys = new Map(Object.entries(byKey).map(([key, id]) => [id, key]));
-    return (id: ConversationId) => keys.get(id as unknown as number);
-  };
+  const keyOf = () => keyLookup(harness, context);
   async function pendingApproval(id: string): Promise<PendingApproval | undefined> {
     const stored = (await harness.snapshot(ApprovalsDoc, context))?.pending[id];
     return stored && toPending(id, stored, await keyOf());
@@ -265,24 +297,26 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   const mainConversation = wrap(undefined, main);
   harness.resume();
 
+  // Make the running recurring schedules match the code.
+  const declared: Parameters<typeof reconcileIn>[1][number][] = [];
+  for (const schedule of definition.schedules) {
+    const conversationId = schedule.conversation === undefined ? main.id : (await opening(schedule.conversation)).pi.id;
+    declared.push({ cadence: toCadence(schedule), message: schedule.message, key: schedule.conversation, conversationId });
+  }
+  const live = async (id: string) => {
+    const task = await harness.getTask(Number(id) as never, context);
+    return task !== undefined && task.state.status !== 'terminal' && task.state.status !== 'completing';
+  };
+  const liveness = new Map<string, boolean>();
+  for (const { id } of Object.values((await harness.snapshot(SchedulesDoc, context))?.recurring ?? {})) liveness.set(id, await live(id));
+  await harness.commit((tx) => reconcileIn(tx, declared, async (id) => liveness.get(id) ?? false, Date.now()), context);
+
   return {
     ...mainConversation,
     definition,
     model: `${model.provider}/${model.modelId}`,
     harness,
-    async conversation(key) {
-      if (key === undefined) return mainConversation;
-      if (typeof key !== 'string' || key.length === 0 || key.length > MAX_KEY_LENGTH || key === '__proto__') {
-        throw new Error(`Conversation key must be a string of 1-${MAX_KEY_LENGTH} characters`);
-      }
-      let pending = opened.get(key);
-      if (!pending) {
-        pending = open(key);
-        opened.set(key, pending);
-        pending.catch(() => opened.delete(key));
-      }
-      return pending;
-    },
+    conversation: (key) => (key === undefined ? Promise.resolve(mainConversation) : opening(key)),
     async conversations() {
       return Object.keys((await harness.snapshot(ConversationKeys, context))?.byKey ?? {}).sort();
     },
@@ -295,6 +329,32 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
     },
     approve: (id, note) => decide(id, true, note),
     deny: (id, note) => decide(id, false, note),
+    schedules: () => listSchedules(harness, context),
+    cancelSchedule: (id) => harness.commit((tx) => cancelIn(tx, id), context),
+    async onDelivery(listener) {
+      const watch = await harness.watchDoc(SchedulesDoc, context);
+      if (!watch) throw new Error('Cannot watch schedules');
+      // Only deliveries from now on.
+      let seen = (await harness.snapshot(SchedulesDoc, context))?.seq ?? 0;
+      watch.start(async (call) => {
+        if (call.kind !== 'value') return;
+        const { recent, seq } = call.value;
+        const fresh = recent.filter((d) => d.seq > seen);
+        seen = seq;
+        if (fresh.length === 0) return;
+        const key = await keyOf();
+        for (const delivery of fresh) {
+          try {
+            listener(toDelivery(delivery, key));
+          } catch {
+            // A listener must not stop the others.
+          }
+        }
+      });
+      return async () => {
+        await watch.stop();
+      };
+    },
     close: () => harness.close(context),
   };
 }

@@ -150,4 +150,25 @@ describe('serveAgent', () => {
     running = await startAgent(defineAgent({ name: 'open', model: scripted.model }), { storage: 'memory', models: scripted.models });
     await expect(serveAgent(running, { host: '0.0.0.0', port: 0 })).rejects.toThrow(/without a token/);
   });
+  it('schedules, lists and cancels messages, and streams deliveries as events', async () => {
+    const url = await serve([answer('Hello, later.')]);
+    const events = await fetch(`${url}/events`);
+    const reader = events.body!.getReader();
+    const kept = await post(`${url}/schedules`, { message: 'Say hello.', inMs: 150, conversation: 'alice' });
+    const { schedule } = (await kept.json()) as { schedule: { id: string; conversation: string } };
+    expect(schedule.conversation).toBe('alice');
+    const dropped = (await (await post(`${url}/schedules`, { message: 'Never mind.', inMs: 60_000 })).json()) as { schedule: { id: string } };
+    expect(((await (await fetch(`${url}/schedules`)).json()) as { schedules: unknown[] }).schedules).toHaveLength(2);
+    expect((await fetch(`${url}/schedules/${dropped.schedule.id}`, { method: 'DELETE' })).status).toBe(200);
+    expect((await fetch(`${url}/schedules/${dropped.schedule.id}`, { method: 'DELETE' })).status).toBe(404);
+    expect((await post(`${url}/schedules`, { message: 'x' })).status).toBe(400);
+
+    let body = '';
+    while (!body.includes('event: delivery')) body += new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+    const [[, delivery]] = parseSse(body) as [[string, { id: string; message: string; requestId: string; conversation: string }]];
+    expect(delivery).toMatchObject({ id: schedule.id, message: 'Say hello.', conversation: 'alice' });
+    const followed = await post(`${url}/conversations/alice/messages`, { message: delivery.message, requestId: delivery.requestId });
+    expect(await followed.json()).toEqual({ result: { status: 'done', text: 'Hello, later.' } });
+  });
 });
