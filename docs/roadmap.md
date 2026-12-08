@@ -13,6 +13,8 @@ Status: typed declarations, file discovery, services, local SQLite persistence a
 ## M2 — connectivity
 HTTP/WebSocket streaming, session routing, reconnect snapshots, authentication, terminal client.
 
+Status: keyed conversations route sessions; `serveAgent`/`pico serve` stream over HTTP with SSE, reattach by request id, return history for reconnect snapshots, and require a bearer token beyond loopback; `pico dev` is the terminal client. Open: WebSockets (if a client needs them), multi-user authentication, and CORS for browser clients.
+
 ## M3 — application primitives
 Skills, documents, lifecycle hooks and schedules. Validate recovery and idempotency.
 

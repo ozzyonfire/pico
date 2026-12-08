@@ -14,6 +14,8 @@ const USAGE = `Usage: pico <command>
 
   dev [dir] [--model provider/id] [--storage path]
                      Chat with the agent in dir (default: .), restarting it when its files change
+  serve [dir] [--port 3000] [--host 127.0.0.1] [--model provider/id] [--storage path]
+                     Serve the agent's HTTP API; set PICO_TOKEN to require a bearer token
   new <dir>          Create an agent project in dir
   login [provider]   Sign in to a model provider and save the credential
   logout <provider>  Remove a saved credential
@@ -24,6 +26,8 @@ async function main([command, ...args]: string[]): Promise<void> {
   switch (command) {
     case 'dev':
       return (await import('./dev.ts')).devCommand(args);
+    case 'serve':
+      return (await import('./serve.ts')).serveCommand(args);
     case 'new':
       return (await import('./new.ts')).newCommand(args);
     case 'login':

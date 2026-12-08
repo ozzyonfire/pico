@@ -52,6 +52,12 @@ export interface AskOptions {
   readonly onEvent?: (event: AgentEvent) => void;
 }
 
+/** A message of a conversation's history, as a client shows it. */
+export interface HistoryMessage {
+  readonly role: 'user' | 'assistant';
+  readonly text: string;
+}
+
 /** What `stream()` yields: live progress, then the result. */
 export type StreamEvent = AgentEvent | { readonly type: 'done'; readonly result: AskResult };
 
@@ -65,6 +71,8 @@ export interface AgentConversation {
   ask(message: string, options?: AskOptions): Promise<AskResult>;
   /** `ask`, as live events ending with `{ type: "done", result }`. */
   stream(message: string, options?: Omit<AskOptions, 'onEvent'>): AsyncIterable<StreamEvent>;
+  /** The latest `limit` (default 50) user and assistant messages with text, oldest first. */
+  history(options?: { readonly limit?: number }): Promise<HistoryMessage[]>;
   /** Read application state as this conversation sees it (its initial value if never written). */
   read<T extends JsonObject>(state: State<T>): Promise<Readonly<T>>;
   /** Change application state in one atomic commit. Agent-scoped state changes for every conversation. */
@@ -73,6 +81,8 @@ export interface AgentConversation {
 
 export interface RunningAgent extends AgentConversation {
   readonly definition: AgentDefinition;
+  /** The model it runs with, as "provider/modelId": the definition's, or `StartOptions.model`. */
+  readonly model: string;
   /** Escape hatch to the full Pi Durable API. */
   readonly harness: Harness;
   /**
@@ -166,6 +176,22 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
       stream(message, streamOptions = {}) {
         return toStream((onEvent) => self.ask(message, { ...streamOptions, onEvent }));
       },
+      async history({ limit = 50 } = {}) {
+        const newestFirst: HistoryMessage[] = [];
+        let cursor: Parameters<Conversation['entries']>[2];
+        do {
+          const page = await conversation.entries({ order: 'descending' }, 100, cursor, context);
+          for (const entry of page.items) {
+            for (const message of [...(entry.model ?? [])].reverse()) {
+              if (message.role !== 'user' && message.role !== 'assistant') continue;
+              const text = textOf(message);
+              if (text && newestFirst.length < limit) newestFirst.push({ role: message.role, text });
+            }
+          }
+          cursor = page.next;
+        } while (cursor && newestFirst.length < limit);
+        return newestFirst.reverse();
+      },
       async read(state) {
         return readState(harness, state, conversation.id, context);
       },
@@ -205,6 +231,7 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   return {
     ...mainConversation,
     definition,
+    model: `${model.provider}/${model.modelId}`,
     harness,
     async conversation(key) {
       if (key === undefined) return mainConversation;

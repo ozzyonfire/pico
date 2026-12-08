@@ -36,6 +36,7 @@ From this checkout:
 pnpm pico login openai-codex          # sign in with ChatGPT once (or set an API key such as ANTHROPIC_API_KEY)
 pnpm pico new ../my-agent             # scaffold a project, then: cd ../my-agent && pnpm install && pnpm dev
 pnpm pico dev examples/smart-home     # chat with an agent; it restarts when you save a file
+pnpm pico serve examples/smart-home   # HTTP API with streaming (SSE) on 127.0.0.1:3000
 ```
 
 `pico dev` streams answers, shows tool calls, keeps conversations in `.pico/<name>.sqlite`, and switches between keyed conversations with `/as <key>`. To embed an agent in your own code, `loadAgent(dir)` and `startAgent(agent)` give `ask`, `stream`, `conversation(key)` and typed state; see [examples/smart-home](examples/smart-home/README.md).

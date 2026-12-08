@@ -26,6 +26,8 @@ A running agent has a main conversation plus keyed ones: `running.conversation(k
 
 Live progress comes from Pi's `pi.live` document, which Pi commits about every 100ms while a run is active. `ask(message, { onEvent })` and `stream(message)` turn its successive values into events: `text` deltas, `message_start` after a tool round, `tool_start`/`tool_end`, `retry` and `text_reset`. Watches fold changes made while a listener is busy, so short-lived states can be skipped; when the ask settles, the rest of the answer is sent, so text events always add up to the final answer. Events cover the conversation, so two asks running in one conversation at once see each other's progress.
 
+`serveAgent(running)` (and `pico serve`) exposes an agent over HTTP on `node:http`, with no dependencies: `POST /messages` or `POST /conversations/:key/messages` asks, answering JSON when done or Server-Sent Events while it runs (`Accept: text/event-stream`), and `GET` on the same paths returns recent history. A client that disconnects leaves its run going; posting again with the same `requestId` reattaches, and the stream starts with the answer's text so far. With `token`, every request needs `Authorization: Bearer <token>`; without one it listens only on loopback. `agentRequestListener` mounts the same API in a server of your own. WebSockets are not built: SSE covers server-to-client streaming, and asks are plain POSTs.
+
 ## Security
 
 Bind dev server to loopback by default. Authenticate remote clients, scope actions by user and session, validate inputs, avoid arbitrary remote code execution, and treat loaded project code as trusted local code. Redact credentials from logs. Home automation defaults to read-only; write operations require explicit policy.

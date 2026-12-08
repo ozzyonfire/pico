@@ -1,0 +1,133 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { defineAgent, defineTool, type RunningAgent, serveAgent, startAgent } from './index.ts';
+import { obj, str } from './schema.ts';
+import { answer, scriptedModels, toolCalls } from './testing.ts';
+
+const echo = defineTool({
+  name: 'echo',
+  description: 'Echo text back',
+  parameters: obj({ text: str() }),
+  replay: 'safe',
+  execute: async ({ text }) => ({ output: [{ type: 'text', text }] }),
+});
+
+const slow = defineTool({
+  name: 'slow',
+  description: 'Takes a while',
+  parameters: obj({}),
+  replay: 'safe',
+  execute: async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return { output: [{ type: 'text', text: 'done' }] };
+  },
+});
+
+/** Parse an SSE body into [event, data] pairs. */
+function parseSse(body: string): [string, unknown][] {
+  return body
+    .split('\n\n')
+    .filter((block) => block.startsWith('event:'))
+    .map((block) => {
+      const [eventLine, dataLine] = block.split('\n');
+      return [eventLine!.slice('event: '.length), JSON.parse(dataLine!.slice('data: '.length))];
+    });
+}
+
+describe('serveAgent', () => {
+  let running: RunningAgent | undefined;
+  let close: (() => Promise<void>) | undefined;
+  afterEach(async () => {
+    await close?.();
+    await running?.close();
+    running = undefined;
+    close = undefined;
+  });
+
+  async function serve(responses: Parameters<typeof scriptedModels>[0], token?: string) {
+    const scripted = scriptedModels(responses);
+    running = await startAgent(defineAgent({ name: 'api', model: scripted.model, tools: [echo, slow] }), {
+      storage: 'memory',
+      models: scripted.models,
+    });
+    const server = await serveAgent(running, { port: 0, ...(token ? { token } : {}) });
+    close = server.close;
+    return server.url;
+  }
+
+  const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+  it('answers with JSON, keeps keyed conversations apart, and returns history', async () => {
+    const url = await serve([answer('main answer'), answer('alice answer')]);
+    expect(await (await fetch(`${url}/health`)).json()).toEqual({ agent: 'api', model: running!.model });
+    expect(running!.model).toMatch(/^faux/);
+
+    expect(await (await post(`${url}/messages`, { message: 'hi' })).json()).toEqual({ result: { status: 'done', text: 'main answer' } });
+    const alice = await post(`${url}/conversations/alice/messages`, { message: 'hello' });
+    expect(await alice.json()).toEqual({ result: { status: 'done', text: 'alice answer' } });
+
+    expect(await (await fetch(`${url}/conversations`)).json()).toEqual({ keys: ['alice'] });
+    expect(await (await fetch(`${url}/conversations/alice/messages`)).json()).toEqual({
+      messages: [
+        { role: 'user', text: 'hello' },
+        { role: 'assistant', text: 'alice answer' },
+      ],
+    });
+    expect(await (await fetch(`${url}/messages?limit=1`)).json()).toEqual({ messages: [{ role: 'assistant', text: 'main answer' }] });
+  });
+
+  it('streams events as SSE, ending with the result', async () => {
+    const url = await serve([toolCalls(['echo', { text: 'pong' }]), answer('pong')]);
+    const res = await post(`${url}/messages`, { message: 'ping' }, { accept: 'text/event-stream' });
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+    const events = parseSse(await res.text());
+    const names = events.map(([name]) => name);
+    expect(names).toContain('tool_start');
+    expect(events.filter(([n]) => n === 'text').map(([, d]) => (d as { text: string }).text).join('')).toBe('pong');
+    expect(events.at(-1)).toEqual(['done', { result: { status: 'done', text: 'pong' } }]);
+  });
+
+  it('keeps a run going when the client disconnects, and reattaches by requestId', async () => {
+    const url = await serve([toolCalls(['slow', {}]), answer('finished')]);
+    const res = await post(`${url}/messages`, { message: 'go', requestId: 'r-1' }, { accept: 'text/event-stream' });
+    // Read until the tool starts, then hang up.
+    const reader = res.body!.getReader();
+    let seen = '';
+    while (!seen.includes('tool_start')) seen += new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+
+    const again = await post(`${url}/messages`, { message: 'go', requestId: 'r-1' });
+    expect(await again.json()).toEqual({ result: { status: 'done', text: 'finished' } });
+    expect(await (await fetch(`${url}/messages`)).json()).toEqual({
+      messages: [
+        { role: 'user', text: 'go' }, // asked once, though posted twice
+        { role: 'assistant', text: 'finished' },
+      ],
+    });
+  });
+
+  it('requires the token when one is set', async () => {
+    const url = await serve([answer('ok')], 'secret');
+    expect((await fetch(`${url}/health`)).status).toBe(401);
+    expect((await fetch(`${url}/health`, { headers: { authorization: 'Bearer wrong' } })).status).toBe(401);
+    expect((await fetch(`${url}/health`, { headers: { authorization: 'Bearer secret' } })).status).toBe(200);
+  });
+
+  it('rejects bad requests with a reason', async () => {
+    const url = await serve([]);
+    expect((await post(`${url}/messages`, { message: '' })).status).toBe(400);
+    expect((await fetch(`${url}/messages`, { method: 'POST', body: 'x', headers: { 'content-type': 'application/json' } })).status).toBe(400);
+    expect((await fetch(`${url}/messages`, { method: 'POST', body: '{}' })).status).toBe(415);
+    expect((await fetch(`${url}/nope`)).status).toBe(404);
+    expect((await fetch(`${url}/conversations`, { method: 'DELETE' })).status).toBe(405);
+    expect(await (await post(`${url}/conversations/${'x'.repeat(300)}/messages`, { message: 'hi' })).json()).toEqual({
+      error: expect.stringContaining('key'),
+    });
+  });
+
+  it('refuses to listen beyond loopback without a token', async () => {
+    const scripted = scriptedModels([]);
+    running = await startAgent(defineAgent({ name: 'open', model: scripted.model }), { storage: 'memory', models: scripted.models });
+    await expect(serveAgent(running, { host: '0.0.0.0', port: 0 })).rejects.toThrow(/without a token/);
+  });
+});

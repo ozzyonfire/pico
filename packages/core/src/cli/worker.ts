@@ -27,8 +27,7 @@ try {
   process.exit(0);
 }
 
-const model = options.model ?? `${running.definition.model.provider}/${running.definition.model.modelId}`;
-send({ type: 'ready', name: running.definition.name, model, tools: running.definition.tools.map((t) => t.name), storage });
+send({ type: 'ready', name: running.definition.name, model: running.model, tools: running.definition.tools.map((t) => t.name), storage });
 
 let closing = false;
 async function close() {

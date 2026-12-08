@@ -2,7 +2,7 @@ export { type AgentConfig, type AgentDefinition, defineAgent, isAgentDefinition,
 export { type Credential, type CredentialStore, FileCredentialStore, type LoginInteraction, login, picoHome } from './credentials.ts';
 export { AgentLoadError, type LoadIssue, loadAgent, loadServices, type ServicesFactory } from './load.ts';
 export { type AgentEvent } from './events.ts';
-export { type AgentConversation, type AskOptions, type AskResult, type RunningAgent, type StreamEvent, type StartOptions, type StorageOption, startAgent } from './runtime.ts';
+export { type AgentConversation, type AskOptions, type AskResult, type HistoryMessage, type RunningAgent, type StreamEvent, type StartOptions, type StorageOption, startAgent } from './runtime.ts';
 export {
   type AgentState,
   type ConversationState,
@@ -23,3 +23,4 @@ export {
   type ToolApi,
   type ToolGuard,
 } from './tool.ts';
+export { agentRequestListener, type ServeOptions, type ServerOptions, serveAgent } from './server.ts';
