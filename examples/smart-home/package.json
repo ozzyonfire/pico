@@ -1,6 +1,7 @@
 {
   "name": "@pico-agent/example-smart-home",
   "version": "0.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {

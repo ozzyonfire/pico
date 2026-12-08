@@ -5,8 +5,7 @@ Reviewed 2026-12-08 against `@pico-agent/core`'s production dependencies with Pi
 
 ## Pico itself
 
-**Pico has no license yet.** Until a `LICENSE` file is added, others have no right to use, copy or contribute to it.
-Choose one before publishing or accepting outside contributions. MIT would match Pi and almost every dependency.
+Pico is MIT licensed ([LICENSE](../LICENSE)), like Pi and almost every dependency.
 
 ## Dependencies
 

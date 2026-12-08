@@ -1,6 +1,7 @@
 {
   "name": "@pico-agent/spike-pi-durable",
   "version": "0.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "M0 spike: a read-only smart-home agent written directly against Pi Durable, with no Pico layer.",

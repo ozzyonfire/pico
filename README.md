@@ -54,3 +54,7 @@ pnpm pico serve examples/smart-home   # HTTP API with streaming (SSE) on 127.0.0
 Requires Node.js 22.19+ and pnpm 12. Run `pnpm install`, `pnpm typecheck` and `pnpm test` after cloning.
 
 See [architecture](docs/architecture.md) and [roadmap](docs/roadmap.md). Package names are provisional; nothing is published yet.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
