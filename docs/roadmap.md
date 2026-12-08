@@ -3,7 +3,7 @@
 ## M0 — upstream spike
 Pin a tested Pi Durable revision. Demonstrate tool execution, persisted sessions, document watches and restart recovery. Document storage and licensing constraints.
 
-Status: tool execution, persistence, document watches and SIGKILL recovery are demonstrated in [spikes/pi-durable](../spikes/pi-durable/README.md), now on 1.8.0. Stores written by earlier Pi versions are kept as fixtures (`packages/core/test/fixtures/storage/`) and must open with the installed one, so each Pi bump is tested against them; 1.7.0 → 1.8.0 upgraded its SQLite schema automatically. Open items: schedules and signals, and license review.
+Status: tool execution, persistence, document watches and SIGKILL recovery are demonstrated in [spikes/pi-durable](../spikes/pi-durable/README.md), now on 1.8.0. Stores written by earlier Pi versions are kept as fixtures (`packages/core/test/fixtures/storage/`) and must open with the installed one, so each Pi bump is tested against them; 1.7.0 → 1.8.0 upgraded its SQLite schema automatically. Schedules and signals work through Pico across restarts (`packages/core/src/durable.test.ts`): a tool parks until a person's approval arrives as a signal, and a reminder task sleeps, then admits an input so the agent speaks first. Both use Pi's primitives directly (`defineSignal`, `defineTask`, `harness.signal`) through the `tasks` escape hatch; Pico-level helpers belong to M3. Open: license review.
 
 ## M1 — developer experience
 Typed declarations, deterministic filesystem discovery, CLI scaffold, configuration diagnostics, local persistence. A new project should start with one command after model credentials are configured.
@@ -16,7 +16,7 @@ HTTP/WebSocket streaming, session routing, reconnect snapshots, authentication, 
 Status: keyed conversations route sessions; `serveAgent`/`pico serve` stream over HTTP with SSE, reattach by request id, return history for reconnect snapshots, and require a bearer token beyond loopback; `pico dev` is the terminal client. Open: WebSockets (if a client needs them), multi-user authentication, and CORS for browser clients.
 
 ## M3 — application primitives
-Skills, documents, lifecycle hooks and schedules. Validate recovery and idempotency.
+Skills, documents, lifecycle hooks and schedules. Validate recovery and idempotency. Candidates proven in M0: an approval helper (a tool that waits for a person, with an API endpoint to answer it) and scheduled reminders.
 
 ## M4 — extensions
 Channel SDK, subagents, deploy adapters and smart home example. Add independent universal UI integration after its protocol is defined.

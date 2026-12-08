@@ -1,4 +1,5 @@
 import {
+  type AnyTask,
   defineExtension,
   type Extension,
   hook,
@@ -24,6 +25,8 @@ export interface AgentConfig {
   readonly maxTurns?: number;
   /** Escape hatch: raw Pi hooks. */
   readonly hooks?: readonly HookRegistration[];
+  /** Escape hatch: Pi task definitions (`defineTask`) the agent's tools create, such as a reminder that sleeps. */
+  readonly tasks?: readonly AnyTask[];
 }
 
 /** A validated agent. Plain data: nothing runs until `startAgent`. */
@@ -35,6 +38,7 @@ export interface AgentDefinition {
   readonly tools: readonly PicoTool<any, any, any>[];
   readonly prompt: Readonly<Record<string, string>>;
   readonly hooks: readonly HookRegistration[];
+  readonly tasks: readonly AnyTask[];
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]*$/;
@@ -48,8 +52,8 @@ export function isAgentDefinition(value: unknown): value is AgentDefinition {
 
 /** The config that `defineAgent` turns into `definition`, for merging in more parts. */
 export function toConfig(definition: AgentDefinition): AgentConfig {
-  const { name, model, instructions, maxTurns, tools, prompt, hooks } = definition;
-  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks };
+  const { name, model, instructions, maxTurns, tools, prompt, hooks, tasks } = definition;
+  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, tasks };
 }
 
 export function parseModel(model: string): ModelRef {
@@ -87,6 +91,7 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
     tools,
     prompt,
     hooks: config.hooks ?? [],
+    tasks: config.tasks ?? [],
   };
   Object.defineProperty(definition, AGENT_BRAND, { value: true });
   return Object.freeze(definition);
@@ -111,5 +116,6 @@ export function buildExtension(definition: AgentDefinition, services: Services):
     tools: definition.tools.map((tool) => toPiTool(tool, services)),
     sections: Object.entries(definition.prompt).map(([key, text]) => section(key, () => text)),
     hooks,
+    tasks: definition.tasks,
   });
 }
