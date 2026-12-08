@@ -1,7 +1,8 @@
 export { type AgentConfig, type AgentDefinition, defineAgent, isAgentDefinition, parseModel } from './agent.ts';
 export { type Credential, type CredentialStore, FileCredentialStore, type LoginInteraction, login, picoHome } from './credentials.ts';
 export { AgentLoadError, type LoadIssue, loadAgent } from './load.ts';
-export { type AgentConversation, type AskOptions, type AskResult, type RunningAgent, type StartOptions, type StorageOption, startAgent } from './runtime.ts';
+export { type AgentEvent } from './events.ts';
+export { type AgentConversation, type AskOptions, type AskResult, type RunningAgent, type StreamEvent, type StartOptions, type StorageOption, startAgent } from './runtime.ts';
 export {
   type AgentState,
   type ConversationState,

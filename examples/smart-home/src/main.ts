@@ -19,6 +19,8 @@ const running = await startAgent(agent, {
   onReport: (report) => console.error(`[pi] ${report.kind}`),
 });
 
+const dim = (text: string) => (process.stdout.isTTY ? `\x1b[2m${text}\x1b[22m` : text);
+
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 let current: AgentConversation = running;
 const policy = await current.read(HomePolicy);
@@ -57,8 +59,17 @@ try {
       rl.prompt();
       continue;
     }
-    const result = await current.ask(line, { requestId: randomUUID() });
-    console.log(result.status === 'done' ? result.text : `(no answer: ${result.detail ?? result.reason})`);
+    // Print the answer as it is written, and each tool call as it runs (dimmed).
+    for await (const event of current.stream(line, { requestId: randomUUID() })) {
+      if (event.type === 'text') process.stdout.write(event.text);
+      else if (event.type === 'message_start') process.stdout.write('\n');
+      else if (event.type === 'text_reset') process.stdout.write('\n[retrying]\n');
+      else if (event.type === 'tool_start') process.stdout.write(`${dim(`[${event.name}]`)}\n`);
+      else if (event.type === 'done') {
+        if (event.result.status === 'done') process.stdout.write('\n');
+        else console.log(`(no answer: ${event.result.detail ?? event.result.reason})`);
+      }
+    }
     rl.prompt();
   }
 } finally {

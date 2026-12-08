@@ -21,8 +21,9 @@ export function answer(text: string) {
  * Models that answer from a script, one response per request. Pass `model` as the agent's model:
  * `defineAgent({ ...config, model: scripted.model })`.
  */
-export function scriptedModels(responses: FauxResponseStep[] = []) {
-  const faux = fauxProvider();
+export function scriptedModels(responses: FauxResponseStep[] = [], options: { tokensPerSecond?: number } = {}) {
+  // `tokensPerSecond` streams responses at that pace, to test live progress.
+  const faux = fauxProvider(options.tokensPerSecond ? { tokensPerSecond: options.tokensPerSecond, tokenSize: { min: 2, max: 4 } } : {});
   const models = createModels();
   models.setProvider(faux.provider);
   faux.setResponses(responses);

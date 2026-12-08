@@ -11,6 +11,7 @@ import {
   type EntryRecord,
   Harness,
   type JsonObject,
+  LiveDoc,
   MemoryStorage,
   type Report,
   type Storage,
@@ -18,6 +19,7 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
 import { FileCredentialStore } from './credentials.ts';
+import { type AgentEvent, LiveEvents } from './events.ts';
 import { readState, type State, stateDraft } from './state.ts';
 import type { Services } from './tool.ts';
 
@@ -46,7 +48,12 @@ export type AskResult =
 export interface AskOptions {
   /** Makes the ask idempotent: a retry with the same id (even after a restart) waits on the original. */
   readonly requestId?: string;
+  /** Live progress: text as the model writes it, and tool calls as they start and end. Must not throw. */
+  readonly onEvent?: (event: AgentEvent) => void;
 }
+
+/** What `stream()` yields: live progress, then the result. */
+export type StreamEvent = AgentEvent | { readonly type: 'done'; readonly result: AskResult };
 
 /** One conversation of a running agent: its own transcript and its own application state. */
 export interface AgentConversation {
@@ -56,6 +63,8 @@ export interface AgentConversation {
   readonly pi: Conversation;
   /** Submit a message and wait for the final answer. */
   ask(message: string, options?: AskOptions): Promise<AskResult>;
+  /** `ask`, as live events ending with `{ type: "done", result }`. */
+  stream(message: string, options?: Omit<AskOptions, 'onEvent'>): AsyncIterable<StreamEvent>;
   /** Read application state as this conversation sees it (its initial value if never written). */
   read<T extends JsonObject>(state: State<T>): Promise<Readonly<T>>;
   /** Change application state in one atomic commit. Agent-scoped state changes for every conversation. */
@@ -122,11 +131,9 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   // so an edited instructions.md or model takes effect. Pi writes a new system entry only if the prompt changed.
   await main.configure(agent, context);
 
-  const wrap = (key: string | undefined, conversation: Conversation): AgentConversation => ({
-    key,
-    pi: conversation,
-    async ask(message, askOptions = {}) {
-      const submission = await conversation.submit({ type: 'input', content: message, requestId: askOptions.requestId }, context);
+  const wrap = (key: string | undefined, conversation: Conversation): AgentConversation => {
+    async function settle(message: string, requestId: string | undefined): Promise<AskResult> {
+      const submission = await conversation.submit({ type: 'input', content: message, requestId }, context);
       const settled = await submission.wait(context);
       if (settled.status !== 'done' || settled.type !== 'input') {
         if (settled.status !== 'unanswered') return { status: 'unanswered', reason: 'not an input' };
@@ -134,16 +141,40 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
         return { status: 'unanswered', reason: settled.reason, ...(detail === undefined ? {} : { detail }) };
       }
       const page = await conversation.entries({ minEntryId: settled.answer, maxEntryId: settled.answer }, 1, undefined, context);
-      const text = (page.items[0]?.model ?? []).map(textOf).join('');
-      return { status: 'done', text };
-    },
-    async read(state) {
-      return readState(harness, state, conversation.id, context);
-    },
-    async update(state, change) {
-      await conversation.commit(async (tx) => change(await stateDraft(tx, state, conversation.id)), context);
-    },
-  });
+      return { status: 'done', text: (page.items[0]?.model ?? []).map(textOf).join('') };
+    }
+    const self: AgentConversation = {
+      key,
+      pi: conversation,
+      async ask(message, askOptions = {}) {
+        const { onEvent } = askOptions;
+        // Watch before submitting, so no progress is missed.
+        const events = onEvent ? new LiveEvents(onEvent) : undefined;
+        const watch = events ? await harness.watchDoc(LiveDoc, conversation.id, context) : undefined;
+        watch?.start(async (call) => {
+          if (call.kind === 'value') events!.update(call.value);
+        });
+        let result: AskResult;
+        try {
+          result = await settle(message, askOptions.requestId);
+        } finally {
+          await watch?.stop();
+        }
+        events?.finish(result.status === 'done' ? result.text : undefined);
+        return result;
+      },
+      stream(message, streamOptions = {}) {
+        return toStream((onEvent) => self.ask(message, { ...streamOptions, onEvent }));
+      },
+      async read(state) {
+        return readState(harness, state, conversation.id, context);
+      },
+      async update(state, change) {
+        await conversation.commit(async (tx) => change(await stateDraft(tx, state, conversation.id)), context);
+      },
+    };
+    return self;
+  };
 
   // Opening a key is check-then-create, so opens of one key are serialized here; this process is the store's only
   // writer. Each key is configured once per process, like the main conversation on start.
@@ -192,5 +223,44 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
       return Object.keys((await harness.snapshot(ConversationKeys, context))?.byKey ?? {}).sort();
     },
     close: () => harness.close(context),
+  };
+}
+
+/** Turn a callback-style ask into an async iterable of its events, ending with the result. */
+function toStream(run: (onEvent: (event: AgentEvent) => void) => Promise<AskResult>): AsyncIterable<StreamEvent> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      const queue: StreamEvent[] = [];
+      let wake: (() => void) | undefined;
+      let failure: { error: unknown } | undefined;
+      let finished = false;
+      const push = (event: StreamEvent) => {
+        queue.push(event);
+        wake?.();
+      };
+      run(push).then(
+        (result) => push({ type: 'done', result }),
+        (error) => {
+          failure = { error };
+          wake?.();
+        },
+      ).finally(() => {
+        finished = true;
+      });
+      for (;;) {
+        const next = queue.shift();
+        if (next) {
+          yield next;
+          if (next.type === 'done') return;
+          continue;
+        }
+        if (failure) throw failure.error;
+        if (finished && queue.length === 0) return;
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+        wake = undefined;
+      }
+    },
   };
 }
