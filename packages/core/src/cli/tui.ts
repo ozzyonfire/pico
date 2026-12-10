@@ -16,6 +16,7 @@ import {
   type MarkdownTheme,
   matchesKey,
   ProcessTerminal,
+  type TUI,
   SelectList,
   type SelectListTheme,
   type SlashCommand,
@@ -26,7 +27,8 @@ import {
 } from '@earendil-works/pi-tui';
 import type { PendingApproval } from '../approval.ts';
 import type { AgentEvent } from '../events.ts';
-import type { Delivery } from '../schedule.ts';
+import type { AskResult, HistoryMessage } from '../runtime.ts';
+import type { Delivery, ScheduledMessage } from '../schedule.ts';
 import { Agent, restartOnChange, serialized } from './dev.ts';
 import type { WorkerOptions } from './protocol.ts';
 
@@ -68,8 +70,59 @@ const selectTheme: SelectListTheme = {
   noMatch: dim,
 };
 
+/** How many earlier messages a conversation shows when the chat opens it. */
+const HISTORY_LIMIT = 20;
+
+/** What the chat needs from the agent: dev.ts's `Agent` (a child process), or an agent in this process in tests. */
+export interface ChatAgent {
+  readonly info: { readonly name: string; readonly model: string } | undefined;
+  onDelivery: (delivery: Delivery) => void;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  restart(reason: string): Promise<void>;
+  ask(key: string | undefined, message: string, onEvent: (event: AgentEvent) => void, requestId?: string): Promise<AskResult>;
+  history(key: string | undefined, limit: number): Promise<HistoryMessage[]>;
+  conversations(): Promise<string[]>;
+  approvals(): Promise<PendingApproval[]>;
+  decide(approval: string, approved: boolean, note?: string): Promise<boolean>;
+  schedules(): Promise<ScheduledMessage[]>;
+  cancelSchedule(schedule: string): Promise<boolean>;
+}
+
+export interface ChatOptions {
+  readonly tui: TUI;
+  /** The agent directory: the header names it, and Tab completes file paths in it. */
+  readonly dir: string;
+  /** Makes the agent; `log` and `output` add lines to the transcript. */
+  readonly agent: (log: (line: string) => void, output: (text: string) => void) => ChatAgent;
+  /** Called after each answer the person asked for (dev.ts applies file changes then). */
+  readonly afterAnswer?: () => Promise<void>;
+  /** Called once the agent has started, with a function that refreshes the footer (after a restart, say). */
+  readonly started?: (refresh: () => void) => void;
+}
+
+/** pico dev in a terminal: the agent in a child process that restarts when the directory changes. */
 export async function runTui(dir: string, options: WorkerOptions): Promise<void> {
-  const tui = new TuiMainScreen(new ProcessTerminal());
+  let agent!: Agent;
+  let changes: ReturnType<typeof restartOnChange> | undefined;
+  try {
+    await runChat({
+      tui: new TuiMainScreen(new ProcessTerminal()),
+      dir,
+      agent: (log, output) => (agent = new Agent(options, log, output)),
+      afterAnswer: () => changes?.apply() ?? Promise.resolve(),
+      started: (refresh) => {
+        changes = restartOnChange(dir, agent, { after: refresh });
+      },
+    });
+  } finally {
+    changes?.close();
+  }
+}
+
+/** Runs the chat on `options.tui` until the person quits; then stops the agent and the TUI. */
+export async function runChat(options: ChatOptions): Promise<void> {
+  const { tui, dir } = options;
   const transcript = new Container();
   const status = new Container();
   const promptArea = new Container();
@@ -87,7 +140,7 @@ export async function runTui(dir: string, options: WorkerOptions): Promise<void>
     partial = lines.pop()!;
     for (const line of lines) note(dim(`│ ${line}`));
   };
-  const agent = new Agent(options, note, output);
+  const agent = options.agent(note, output);
 
   const updateFooter = () => {
     const info = agent.info;
@@ -222,6 +275,21 @@ export async function runTui(dir: string, options: WorkerOptions): Promise<void>
   };
   const you = (line: string) => new Text(`${bold(cyan('›'))} ${bold(line)}`, 1, 0);
 
+  /** The latest messages of the conversation for `conversation`, as the chat would have shown them. */
+  const showHistory = async (conversation: string | undefined) => {
+    const messages = await agent.history(conversation, HISTORY_LIMIT);
+    if (messages.length === 0) return;
+    transcript.addChild(new Spacer(1));
+    transcript.addChild(new Text(dim(`── earlier${messages.length === HISTORY_LIMIT ? ` (last ${HISTORY_LIMIT} messages)` : ''} ──`), 1, 0));
+    for (const message of messages) {
+      if (message.role === 'user') {
+        transcript.addChild(new Spacer(1));
+        transcript.addChild(you(message.text));
+      } else transcript.addChild(new Markdown(message.text, 1, 0, markdownTheme));
+    }
+    tui.requestRender();
+  };
+
   agent.onDelivery = (delivery: Delivery) => {
     const where = delivery.conversation === undefined ? '' : ` in "${delivery.conversation}"`;
     const label = delivery.recurring ? `schedule ${delivery.recurring}` : 'scheduled';
@@ -285,7 +353,8 @@ export async function runTui(dir: string, options: WorkerOptions): Promise<void>
       case 'as':
         key = arg || undefined;
         updateFooter();
-        return note(dim(key === undefined ? 'main conversation' : `conversation "${key}"`));
+        note(dim(key === undefined ? 'main conversation' : `conversation "${key}"`));
+        return showHistory(key);
       case 'conversations': {
         const keys = await agent.conversations();
         return note(keys.length ? keys.join('\n') : dim('no keyed conversations yet'));
@@ -325,7 +394,6 @@ export async function runTui(dir: string, options: WorkerOptions): Promise<void>
     }
   };
 
-  const changes = restartOnChange(dir, agent, { after: updateFooter });
   editor.onSubmit = (raw) => {
     const line = raw.trim();
     if (!line) return;
@@ -336,7 +404,7 @@ export async function runTui(dir: string, options: WorkerOptions): Promise<void>
       return;
     }
     const conversation = key;
-    void exclusive(() => chat(conversation, line, you(line))).then(() => changes.apply());
+    void exclusive(() => chat(conversation, line, you(line))).then(() => options.afterAnswer?.());
   };
 
   tui.addInputListener((data) => {
@@ -366,10 +434,11 @@ export async function runTui(dir: string, options: WorkerOptions): Promise<void>
   try {
     await agent.start();
     updateFooter();
+    options.started?.(updateFooter);
+    await showHistory(key);
     for (const approval of await agent.approvals()) requestApproval(approval); // left waiting by an earlier session
     await quitting;
   } finally {
-    changes.close();
     loader.stop();
     tui.stop();
     await agent.stop();

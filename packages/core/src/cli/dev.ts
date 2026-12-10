@@ -13,7 +13,7 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import type { PendingApproval } from '../approval.ts';
 import type { AgentEvent } from '../events.ts';
-import type { AskResult } from '../runtime.ts';
+import type { AskResult, HistoryMessage } from '../runtime.ts';
 import type { Delivery, ScheduledMessage } from '../schedule.ts';
 import type { FromWorker, ToWorker, WorkerOptions } from './protocol.ts';
 
@@ -134,6 +134,10 @@ export class Agent {
           this.#replies.get(message.id)?.(message.keys);
           this.#replies.delete(message.id);
           return;
+        case 'history':
+          this.#replies.get(message.id)?.(message.messages);
+          this.#replies.delete(message.id);
+          return;
         case 'delivery':
           this.onDelivery(message.delivery);
           return;
@@ -196,6 +200,11 @@ export class Agent {
 
   conversations(): Promise<string[]> {
     return this.#request<string[]>((id) => ({ type: 'conversations', id }), []);
+  }
+
+  /** The latest `limit` messages of the conversation for `key` (the main one when undefined), oldest first. */
+  history(key: string | undefined, limit: number): Promise<HistoryMessage[]> {
+    return this.#request<HistoryMessage[]>((id) => ({ type: 'history', id, limit, ...(key === undefined ? {} : { key }) }), []);
   }
 
   approvals(): Promise<PendingApproval[]> {

@@ -2,7 +2,7 @@
 
 import type { PendingApproval } from '../approval.ts';
 import type { AgentEvent } from '../events.ts';
-import type { AskResult } from '../runtime.ts';
+import type { AskResult, HistoryMessage } from '../runtime.ts';
 import type { Delivery, ScheduledMessage } from '../schedule.ts';
 
 export interface WorkerOptions {
@@ -17,6 +17,7 @@ export interface WorkerOptions {
 export type ToWorker =
   | { readonly type: 'ask'; readonly id: number; readonly key?: string; readonly message: string; readonly requestId: string }
   | { readonly type: 'conversations'; readonly id: number }
+  | { readonly type: 'history'; readonly id: number; readonly key?: string; readonly limit: number }
   | { readonly type: 'approvals'; readonly id: number }
   | { readonly type: 'decide'; readonly id: number; readonly approval: string; readonly approved: boolean; readonly note?: string }
   | { readonly type: 'schedules'; readonly id: number }
@@ -29,6 +30,7 @@ export type FromWorker =
   | { readonly type: 'event'; readonly id: number; readonly event: AgentEvent }
   | { readonly type: 'result'; readonly id: number; readonly result: AskResult }
   | { readonly type: 'conversations'; readonly id: number; readonly keys: string[] }
+  | { readonly type: 'history'; readonly id: number; readonly messages: HistoryMessage[] }
   | { readonly type: 'approvals'; readonly id: number; readonly approvals: PendingApproval[] }
   | { readonly type: 'decided'; readonly id: number; readonly ok: boolean }
   | { readonly type: 'schedules'; readonly id: number; readonly schedules: ScheduledMessage[] }

@@ -46,6 +46,13 @@ process.on('message', async (message: ToWorker) => {
     case 'conversations':
       send({ type: 'conversations', id: message.id, keys: await running.conversations() });
       return;
+    case 'history': {
+      // Reading must not create a keyed conversation: a key nobody has used yet has no history.
+      const exists = message.key === undefined || (await running.conversations()).includes(message.key);
+      const messages = exists ? await (await running.conversation(message.key)).history({ limit: message.limit }) : [];
+      send({ type: 'history', id: message.id, messages });
+      return;
+    }
     case 'approvals':
       send({ type: 'approvals', id: message.id, approvals: await running.approvals() });
       return;
