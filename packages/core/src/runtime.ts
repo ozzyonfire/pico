@@ -20,7 +20,7 @@ import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
 import { FileCredentialStore } from './credentials.ts';
 import { preflightModel } from './doctor.ts';
 import { ApprovalSignal, ApprovalsDoc, approvalId, type PendingApproval, toPending } from './approval.ts';
-import { type AgentEvent, LiveEvents } from './events.ts';
+import { type AgentEvent, LiveEvents, type ToolDetailsSource, withToolDetails } from './events.ts';
 import { ConversationKeys, keyLookup } from './keys.ts';
 import {
   addSchedule,
@@ -132,6 +132,8 @@ export interface RunningAgent extends AgentConversation {
 
 
 const MAX_KEY_LENGTH = 256;
+/** How many of a conversation's latest entries are searched for a tool call's arguments and result. */
+const TOOL_DETAILS_WINDOW = 100;
 
 type Message = NonNullable<EntryRecord['model']>[number];
 
@@ -191,7 +193,8 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
       async ask(message, askOptions = {}) {
         const { onEvent } = askOptions;
         // Watch before submitting, so no progress is missed.
-        const events = onEvent ? new LiveEvents((event) => emitWithApprovals(event, onEvent)) : undefined;
+        const detailed = onEvent ? withToolDetails((event) => emitWithApprovals(event, onEvent), toolDetails(conversation)) : undefined;
+        const events = detailed ? new LiveEvents(detailed.emit) : undefined;
         const watch = events ? await harness.watchDoc(LiveDoc, conversation.id, context) : undefined;
         watch?.start(async (call) => {
           if (call.kind === 'value') events!.update(call.value);
@@ -203,6 +206,7 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
           await watch?.stop();
         }
         events?.finish(result.status === 'done' ? result.text : undefined);
+        await detailed?.drained();
         return result;
       },
       stream(message, streamOptions = {}) {
@@ -272,6 +276,32 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
       await conversation.configure(agent, context);
     }
     return wrap(key, conversation);
+  }
+
+  /** Reads tool calls' arguments and results from the conversation's latest entries, where a running ask's calls are. */
+  function toolDetails(conversation: Conversation): ToolDetailsSource {
+    const recent = async <T>(find: (message: Message) => T | undefined): Promise<T | undefined> => {
+      const page = await conversation.entries({ order: 'descending' }, TOOL_DETAILS_WINDOW, undefined, context);
+      for (const entry of page.items) {
+        for (const message of entry.model ?? []) {
+          const found = find(message);
+          if (found !== undefined) return found;
+        }
+      }
+      return undefined;
+    };
+    return {
+      args: (callId) =>
+        recent((message) => {
+          if (message.role !== 'assistant') return undefined;
+          for (const block of message.content) if (block.type === 'toolCall' && block.id === callId) return block.arguments;
+          return undefined;
+        }),
+      result: (callId) =>
+        recent((message) =>
+          message.role === 'toolResult' && message.toolCallId === callId ? { content: message.content, isError: message.isError } : undefined,
+        ),
+    };
   }
 
   const keyOf = () => keyLookup(harness, context);

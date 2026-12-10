@@ -440,7 +440,8 @@ async function chat(
         write(dim(`[request failed${event.error ? `: ${event.error}` : ''}; trying again]\n`));
       } else if (event.type === 'tool_start') {
         newline();
-        write(`${dim(`[${event.name}]`)}\n`);
+        const args = event.args ? Object.entries(event.args).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`) : [];
+        write(`${dim(`[${[event.name, ...args].join(' ')}]`)}\n`);
       } else if (event.type === 'approval_requested') {
         newline();
         if (nextLine) {

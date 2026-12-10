@@ -126,13 +126,14 @@ describe('pico dev terminal UI', () => {
 
     await chat.waitFor('Approval needed Email ann@example.com?');
     expect(chat.screen()).toContain('› email ann');
-    expect(chat.screen()).toMatch(/◌ send_email waiting/);
+    expect(chat.screen()).toContain('◌ send_email to=ann@example.com waiting');
     expect(sent).toEqual([]);
 
     chat.terminal.key(ENTER); // the list starts on Approve
     await chat.waitFor('Sent it.'); // markdown: the bold markers are gone
     expect(chat.screen()).toContain('✓ approved: Email ann@example.com?');
-    expect(chat.screen()).toContain('✓ send_email');
+    expect(chat.screen()).toContain('✓ send_email to=ann@example.com');
+    expect(chat.screen()).toContain('└ sent to ann@example.com');
     expect(chat.screen()).not.toContain('Approval needed');
     expect(sent).toEqual(['ann@example.com']);
 

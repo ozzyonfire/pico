@@ -1,7 +1,7 @@
 import type { LiveState } from '@earendil-works/pi-durable';
 import { describe, expect, it } from 'vitest';
 import { defineAgent, defineTool, startAgent, type StreamEvent } from './index.ts';
-import { type AgentEvent, LiveEvents } from './events.ts';
+import { type AgentEvent, LiveEvents, RESULT_PREVIEW_LENGTH, resultPreview, withToolDetails } from './events.ts';
 import { obj, str } from './schema.ts';
 import { answer, scriptedModels, toolCalls } from './testing.ts';
 
@@ -88,6 +88,8 @@ describe('streaming asks', () => {
     const kinds = events.map((e) => e.type);
     expect(kinds.indexOf('tool_start')).toBeLessThan(kinds.indexOf('tool_end'));
     expect(kinds.indexOf('tool_end')).toBeLessThan(kinds.indexOf('text'));
+    expect(events.find((e) => e.type === 'tool_start')).toMatchObject({ name: 'echo', args: { text: 'pong' } });
+    expect(events.find((e) => e.type === 'tool_end')).toMatchObject({ name: 'echo', result: 'pong', isError: false });
     expect(events.at(-1)).toEqual({ type: 'done', result: { status: 'done', text: long } });
     const text = events.flatMap((e) => (e.type === 'text' ? [e.text] : [])).join('');
     expect(text).toBe(long);
@@ -102,5 +104,60 @@ describe('streaming asks', () => {
     await running.close();
     expect(result).toEqual({ status: 'done', text: 'Hi there.' });
     expect(events.flatMap((e) => (e.type === 'text' ? [e.text] : [])).join('')).toBe('Hi there.');
+  });
+});
+
+describe('tool details', () => {
+  it('adds arguments and results without reordering events, and sends plain events when a lookup fails', async () => {
+    const sent: AgentEvent[] = [];
+    const slow = <T>(value: T, ms: number) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+    const detailed = withToolDetails((e) => sent.push(e), {
+      args: (callId) => (callId === 'c1' ? slow({ id: 'x' }, 30) : Promise.reject(new Error('gone'))),
+      result: (callId) => slow(callId === 'c1' ? { content: [{ type: 'text', text: 'ok' }], isError: false } : undefined, 5),
+    });
+    detailed.emit({ type: 'tool_start', callId: 'c1', name: 'a' });
+    detailed.emit({ type: 'tool_start', callId: 'c2', name: 'b' });
+    detailed.emit({ type: 'text', text: 'hi' });
+    detailed.emit({ type: 'tool_end', callId: 'c1', name: 'a' });
+    detailed.emit({ type: 'tool_end', callId: 'c2', name: 'b' });
+    await detailed.drained();
+    expect(sent).toEqual([
+      { type: 'tool_start', callId: 'c1', name: 'a', args: { id: 'x' } },
+      { type: 'tool_start', callId: 'c2', name: 'b' },
+      { type: 'text', text: 'hi' },
+      { type: 'tool_end', callId: 'c1', name: 'a', result: 'ok', isError: false },
+      { type: 'tool_end', callId: 'c2', name: 'b' },
+    ]);
+  });
+
+  it('previews results on one line, shortened', () => {
+    expect(resultPreview([{ type: 'text', text: 'a\n  b' }, { type: 'image' }])).toBe('a b [image]');
+    expect(resultPreview('plain')).toBe('plain');
+    const long = resultPreview([{ type: 'text', text: 'x'.repeat(500) }]);
+    expect(long).toHaveLength(RESULT_PREVIEW_LENGTH);
+    expect(long.endsWith('…')).toBe(true);
+  });
+
+  it('marks a tool that failed', async () => {
+    const broken = defineTool({
+      name: 'broken',
+      description: 'Always fails',
+      parameters: obj({}),
+      replay: 'safe',
+      execute: async () => {
+        throw new Error('the device is offline');
+      },
+    });
+    const scripted = scriptedModels([toolCalls(['broken', {}]), answer('It failed.')]);
+    const running = await startAgent(defineAgent({ name: 'br', model: scripted.model, tools: [broken] }), {
+      storage: 'memory',
+      models: scripted.models,
+    });
+    const events: AgentEvent[] = [];
+    await running.ask('try', { onEvent: (e) => events.push(e) });
+    await running.close();
+    const end = events.find((e) => e.type === 'tool_end');
+    expect(end).toMatchObject({ name: 'broken', isError: true });
+    expect(end && 'result' in end ? end.result : '').toContain('the device is offline');
   });
 });

@@ -17,6 +17,7 @@ import {
   matchesKey,
   ProcessTerminal,
   type TUI,
+  truncateToWidth,
   SelectList,
   type SelectListTheme,
   type SlashCommand,
@@ -217,7 +218,7 @@ export async function runChat(options: ChatOptions): Promise<void> {
 
     let answer: Markdown | undefined;
     let text = '';
-    const tools = new Map<string, Text>();
+    const tools = new Map<string, ToolLine>();
     const onEvent = (event: AgentEvent) => {
       switch (event.type) {
         case 'message_start':
@@ -242,14 +243,14 @@ export async function runChat(options: ChatOptions): Promise<void> {
           note(dim(`request failed${event.error ? `: ${event.error}` : ''}; trying again (attempt ${event.attempt})`));
           break;
         case 'tool_start': {
-          const line = new Text(`${magenta('⏺')} ${event.name}`, 1, 0);
+          const line = new ToolLine(event.name, event.args);
           tools.set(event.callId, line);
           transcript.addChild(line);
           working(`Running ${event.name}…`);
           break;
         }
         case 'tool_waiting':
-          tools.get(event.callId)?.setText(`${yellow('◌')} ${event.name} ${dim('waiting')}`);
+          tools.get(event.callId)?.set('waiting');
           working(`${event.name} is waiting…`);
           break;
         case 'approval_requested':
@@ -257,7 +258,7 @@ export async function runChat(options: ChatOptions): Promise<void> {
           working('Waiting for approval…');
           break;
         case 'tool_end':
-          tools.get(event.callId)?.setText(`${green('✓')} ${event.name}`);
+          tools.get(event.callId)?.set(event.isError ? 'failed' : 'done', event.result);
           working('Thinking…');
           break;
       }
@@ -443,6 +444,56 @@ export async function runChat(options: ChatOptions): Promise<void> {
     tui.stop();
     await agent.stop();
   }
+}
+
+/** One tool call: `⏺ name args`, its state as a mark, and under it the start of what it returned. */
+class ToolLine implements Component {
+  #state: 'running' | 'waiting' | 'done' | 'failed' = 'running';
+  #result: string | undefined;
+  #lines: string[] | undefined;
+  #width = 0;
+  readonly #name: string;
+  readonly #args: string;
+
+  constructor(name: string, args: Readonly<Record<string, unknown>> | undefined) {
+    this.#name = name;
+    this.#args = args ? formatArgs(args) : '';
+  }
+
+  set(state: 'waiting' | 'done' | 'failed', result?: string): void {
+    this.#state = state;
+    if (result !== undefined) this.#result = result;
+    this.invalidate();
+  }
+
+  render(width: number): string[] {
+    if (this.#lines && this.#width === width) return this.#lines;
+    const mark = { running: magenta('⏺'), waiting: yellow('◌'), done: green('✓'), failed: red('✗') }[this.#state];
+    const head = ` ${mark} ${this.#name}${this.#args ? ` ${dim(this.#args)}` : ''}${this.#state === 'waiting' ? ` ${yellow('waiting')}` : ''}`;
+    const lines = [truncateToWidth(head, width)];
+    if (this.#result) {
+      const body = this.#state === 'failed' ? red(this.#result) : dim(this.#result);
+      lines.push(truncateToWidth(`   ${dim('└')} ${body}`, width));
+    }
+    this.#width = width;
+    this.#lines = lines;
+    return lines;
+  }
+
+  invalidate(): void {
+    this.#lines = undefined;
+  }
+}
+
+/** Arguments on one line: `id=light.kitchen on=true`, strings bare unless they hold spaces. */
+function formatArgs(args: Readonly<Record<string, unknown>>): string {
+  return Object.entries(args)
+    .map(([key, value]) => {
+      const text = typeof value === 'string' && value && !/\s/.test(value) ? value : JSON.stringify(value);
+      return `${key}=${text}`;
+    })
+    .join(' ')
+    .replace(/\s*\n\s*/g, ' ');
 }
 
 /** Argument completions: the values (with an optional description) that start with `prefix`. */

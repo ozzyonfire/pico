@@ -17,12 +17,69 @@ export type AgentEvent =
   | { readonly type: 'text_reset' }
   /** A model request failed and will be tried again. */
   | { readonly type: 'retry'; readonly attempt: number; readonly error?: string }
-  | { readonly type: 'tool_start'; readonly callId: string; readonly name: string }
+  /** A tool call started; `args` are what the model called it with (absent if they could not be read). */
+  | { readonly type: 'tool_start'; readonly callId: string; readonly name: string; readonly args?: Readonly<Record<string, unknown>> }
   /** A tool call is waiting (for a person, a signal or a time) and holds no process meanwhile. */
   | { readonly type: 'tool_waiting'; readonly callId: string; readonly name: string; readonly taskId: number }
   /** A tool call waits for a person: answer with `approve(approval.id)` or `deny(approval.id)`. */
   | { readonly type: 'approval_requested'; readonly approval: PendingApproval }
-  | { readonly type: 'tool_end'; readonly callId: string; readonly name: string };
+  /**
+   * A tool call ended. `result` is the start of what it returned (up to RESULT_PREVIEW_LENGTH characters, for a status
+   * line) and `isError` whether it failed; both are absent if the result could not be read.
+   */
+  | {
+      readonly type: 'tool_end';
+      readonly callId: string;
+      readonly name: string;
+      readonly result?: string;
+      readonly isError?: boolean;
+    };
+
+/** How much of a tool's result `tool_end` carries. */
+export const RESULT_PREVIEW_LENGTH = 200;
+
+/** Where the details of a tool call are read from: the conversation's stored entries. */
+export interface ToolDetailsSource {
+  args(callId: string): Promise<Readonly<Record<string, unknown>> | undefined>;
+  result(callId: string): Promise<{ readonly content: unknown; readonly isError: boolean } | undefined>;
+}
+
+/** The text of a tool result's content, shortened for a status line. */
+export function resultPreview(content: unknown): string {
+  const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? (content as Block[]) : [];
+  const text = blocks
+    .map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : b.type === 'image' ? '[image]' : ''))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length > RESULT_PREVIEW_LENGTH ? `${text.slice(0, RESULT_PREVIEW_LENGTH - 1)}…` : text;
+}
+
+/**
+ * Adds each tool call's arguments to `tool_start` and a preview of its result to `tool_end`, reading them from
+ * `source`. Events keep their order: each waits for the ones before it. `drained()` resolves once all are sent.
+ */
+export function withToolDetails(emit: (event: AgentEvent) => void, source: ToolDetailsSource) {
+  let tail: Promise<void> = Promise.resolve();
+  const detail = async (event: AgentEvent): Promise<AgentEvent> => {
+    if (event.type === 'tool_start') {
+      const args = await source.args(event.callId).catch(() => undefined);
+      return args === undefined ? event : { ...event, args };
+    }
+    if (event.type === 'tool_end') {
+      const result = await source.result(event.callId).catch(() => undefined);
+      return result === undefined ? event : { ...event, result: resultPreview(result.content), isError: result.isError };
+    }
+    return event;
+  };
+  return {
+    emit(event: AgentEvent): void {
+      const detailed = detail(event);
+      tail = tail.then(async () => emit(await detailed)).catch(() => {});
+    },
+    drained: (): Promise<void> => tail,
+  };
+}
 
 type Block = { readonly type: string; readonly text?: unknown };
 
