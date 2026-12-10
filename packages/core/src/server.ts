@@ -6,6 +6,8 @@
 //   GET  /messages?limit=50                the main conversation's latest messages: { messages }
 //   POST /conversations/:key/messages      the same, for the conversation of a key (created on first use)
 //   GET  /conversations/:key/messages
+//   POST /stop                             stop what the main conversation is doing → { ok } once it is idle; its
+//   POST /conversations/:key/stop          asks settle unanswered with reason "aborted" (404 for an unknown key)
 //   GET  /approvals                        tool calls waiting for a person: { approvals }
 //   POST /approvals/:id                    answer one: { approved, note? } → { ok } (404 if nothing waits under id)
 //   GET  /schedules                        pending schedules: { schedules }
@@ -137,6 +139,15 @@ async function route(running: RunningAgent, req: IncomingMessage, res: ServerRes
   if (parts.length === 1 && parts[0] === 'events') {
     allow(method, 'GET');
     return streamEvents(running, req, res);
+  }
+
+  if ((parts.length === 1 && parts[0] === 'stop') || (parts.length === 3 && parts[0] === 'conversations' && parts[2] === 'stop')) {
+    allow(method, 'POST');
+    const key = parts.length === 3 ? parts[1]! : undefined;
+    // Stopping must not create a conversation: an unknown key has nothing to stop.
+    if (key !== undefined && !(await running.conversations()).includes(key)) throw new HttpError(404, 'No conversation has that key');
+    await (await open(running, key)).stop();
+    return sendJson(res, 200, { ok: true });
   }
 
   let key: string | undefined;

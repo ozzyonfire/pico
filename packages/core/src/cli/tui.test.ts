@@ -11,6 +11,7 @@ import { type ChatAgent, runChat } from './tui.ts';
 const ENTER = '\r';
 const DOWN = '\x1b[B';
 const CTRL_C = '\x03';
+const ESC = '\x1b';
 
 /** A terminal that keeps what the TUI writes nowhere and lets the test type. */
 class FakeTerminal implements Terminal {
@@ -56,6 +57,7 @@ function inProcess(running: RunningAgent): ChatAgent {
     start: async () => {},
     stop: async () => {},
     restart: async () => {},
+    interrupt: async (key) => (await running.conversation(key)).stop(),
     ask: async (key, message, onEvent, requestId) =>
       (await running.conversation(key)).ask(message, { onEvent, ...(requestId ? { requestId } : {}) }),
     history: async (key, limit) => (await running.conversation(key)).history({ limit }),
@@ -151,6 +153,33 @@ describe('pico dev terminal UI', () => {
     await chat.waitFor('Not sent.');
     expect(chat.screen()).toContain('✗ denied: Email bob@example.com?');
     expect(sent).toEqual([]);
+    chat.terminal.key(CTRL_C);
+    await chat.done;
+  });
+
+  it('stops the answer on esc, withdrawing the approval it waited for', async () => {
+    const chat = await open([toolCalls(['send_email', { to: 'cy@example.com' }]), answer('Back.')]);
+    chat.terminal.type('email cy');
+    chat.terminal.key(ENTER);
+    await chat.waitFor('Approval needed');
+    expect(chat.screen()).toContain('(esc to stop)');
+
+    chat.terminal.key(ESC);
+    await chat.waitFor('⏹ stopped');
+    expect(chat.screen()).toContain('✗ send_email to=cy@example.com');
+    expect(chat.screen()).toContain('└ Tool send_email was aborted');
+    expect(chat.screen()).not.toContain('Approval needed');
+    expect(chat.screen()).not.toContain('esc to stop');
+    expect(await running!.approvals()).toEqual([]);
+    expect(sent).toEqual([]);
+
+    chat.terminal.type('/stop'); // nothing runs now
+    chat.terminal.key(ENTER);
+    await chat.waitFor('nothing to stop');
+
+    chat.terminal.type('still there?');
+    chat.terminal.key(ENTER);
+    await chat.waitFor('Back.');
     chat.terminal.key(CTRL_C);
     await chat.done;
   });

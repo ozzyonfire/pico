@@ -59,6 +59,24 @@ describe('serveAgent', () => {
   const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
 
+  it('stops a conversation that is waiting, and refuses keys that do not exist', async () => {
+    const url = await serve([toolCalls(['guarded_echo', { text: 'x' }]), answer('never')]);
+    const asked = post(`${url}/conversations/bob/messages`, { message: 'go' });
+    for (let i = 0; i < 250; i++) {
+      if (((await (await fetch(`${url}/approvals`)).json()) as { approvals: unknown[] }).approvals.length) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const stopped = await post(`${url}/conversations/bob/stop`, {});
+    expect(stopped.status).toBe(200);
+    expect(await stopped.json()).toEqual({ ok: true });
+    expect(await (await asked).json()).toMatchObject({ result: { status: 'unanswered', reason: 'aborted' } });
+    expect(await (await fetch(`${url}/approvals`)).json()).toEqual({ approvals: [] });
+
+    expect((await post(`${url}/conversations/nobody/stop`, {})).status).toBe(404);
+    expect(await (await fetch(`${url}/conversations`)).json()).toEqual({ keys: ['bob'] });
+    expect(await (await post(`${url}/stop`, {})).json()).toEqual({ ok: true }); // idle: nothing to stop
+  });
+
   it('answers with JSON, keeps keyed conversations apart, and returns history', async () => {
     const url = await serve([answer('main answer'), answer('alice answer')]);
     expect(await (await fetch(`${url}/health`)).json()).toEqual({ agent: 'api', model: running!.model });

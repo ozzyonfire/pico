@@ -152,6 +152,10 @@ export class Agent {
         case 'decided':
           this.#replies.get(message.id)?.(message.ok);
           this.#replies.delete(message.id);
+          return;
+        case 'stopped':
+          this.#replies.get(message.id)?.(undefined);
+          this.#replies.delete(message.id);
       }
     });
     child.on('exit', (code, signal) => {
@@ -205,6 +209,11 @@ export class Agent {
   /** The latest `limit` messages of the conversation for `key` (the main one when undefined), oldest first. */
   history(key: string | undefined, limit: number): Promise<HistoryMessage[]> {
     return this.#request<HistoryMessage[]>((id) => ({ type: 'history', id, limit, ...(key === undefined ? {} : { key }) }), []);
+  }
+
+  /** Stop what the conversation for `key` is doing (see `AgentConversation.stop`); resolves once it is idle. */
+  interrupt(key: string | undefined): Promise<void> {
+    return this.#request<void>((id) => ({ type: 'stop', id, ...(key === undefined ? {} : { key }) }), undefined);
   }
 
   approvals(): Promise<PendingApproval[]> {

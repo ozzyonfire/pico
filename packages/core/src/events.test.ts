@@ -133,6 +133,7 @@ describe('tool details', () => {
   it('previews results on one line, shortened', () => {
     expect(resultPreview([{ type: 'text', text: 'a\n  b' }, { type: 'image' }])).toBe('a b [image]');
     expect(resultPreview('plain')).toBe('plain');
+    expect(resultPreview([{ type: 'text', text: '<harness> [error] Tool x was aborted </harness>' }])).toBe('Tool x was aborted');
     const long = resultPreview([{ type: 'text', text: 'x'.repeat(500) }]);
     expect(long).toHaveLength(RESULT_PREVIEW_LENGTH);
     expect(long.endsWith('…')).toBe(true);

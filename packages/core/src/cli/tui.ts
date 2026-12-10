@@ -81,6 +81,8 @@ export interface ChatAgent {
   start(): Promise<void>;
   stop(): Promise<void>;
   restart(reason: string): Promise<void>;
+  /** Stop what the conversation for `key` is doing; resolves once it is idle. */
+  interrupt(key: string | undefined): Promise<void>;
   ask(key: string | undefined, message: string, onEvent: (event: AgentEvent) => void, requestId?: string): Promise<AskResult>;
   history(key: string | undefined, limit: number): Promise<HistoryMessage[]>;
   conversations(): Promise<string[]>;
@@ -129,6 +131,8 @@ export async function runChat(options: ChatOptions): Promise<void> {
   const promptArea = new Container();
   const footer = new Container(); // holds one TruncatedText, replaced on change
   let key: string | undefined;
+  /** The conversation an answer is being written in, while one is. */
+  let answering: { readonly conversation: string | undefined; stopping: boolean } | undefined;
 
   /** Adds lines to the transcript (log lines, command output, the agent process's own output). */
   const note = (text: string) => {
@@ -157,7 +161,7 @@ export async function runChat(options: ChatOptions): Promise<void> {
     status.clear();
     if (message === undefined) loader.stop();
     else {
-      loader.setMessage(message);
+      loader.setMessage(`${message}  ${answering?.stopping ? '' : '(esc to stop)'}`.trimEnd());
       status.addChild(loader);
       loader.start();
     }
@@ -214,6 +218,7 @@ export async function runChat(options: ChatOptions): Promise<void> {
   const chat = async (conversation: string | undefined, message: string, heading: Component, requestId?: string) => {
     transcript.addChild(new Spacer(1));
     transcript.addChild(heading);
+    answering = { conversation, stopping: false };
     working('Thinking…');
 
     let answer: Markdown | undefined;
@@ -267,12 +272,26 @@ export async function runChat(options: ChatOptions): Promise<void> {
 
     try {
       const result = await agent.ask(conversation, message, onEvent, requestId);
-      if (result.status === 'unanswered') note(red(`(no answer: ${result.detail ?? result.reason})`));
+      if (result.status === 'unanswered' && result.reason === 'aborted') note(yellow('⏹ stopped'));
+      else if (result.status === 'unanswered') note(red(`(no answer: ${result.detail ?? result.reason})`));
     } catch (error) {
       note(red(error instanceof Error ? error.message : String(error)));
     } finally {
+      answering = undefined;
       working(undefined);
     }
+  };
+
+  /** Stop the answer being written; approvals its calls wait for are withdrawn, so their prompts go too. */
+  const stopAnswer = async () => {
+    const current = answering;
+    if (!current || current.stopping) return;
+    current.stopping = true;
+    working('Stopping…');
+    const stale = approvals.filter((a) => a.conversation === current.conversation);
+    for (const approval of stale) approvals.splice(approvals.indexOf(approval), 1);
+    if (stale.length) showApproval();
+    await agent.interrupt(current.conversation);
   };
   const you = (line: string) => new Text(`${bold(cyan('›'))} ${bold(line)}`, 1, 0);
 
@@ -327,6 +346,7 @@ export async function runChat(options: ChatOptions): Promise<void> {
       argumentHint: '<id>',
       getArgumentCompletions: async (prefix) => complete((await agent.schedules()).map((s) => [s.id, s.message]), prefix),
     },
+    { name: 'stop', description: 'stop the answer being written (or press esc)' },
     { name: 'restart', description: 'restart the agent' },
     { name: 'help', description: 'list commands' },
     { name: 'quit', description: 'leave' },
@@ -387,6 +407,9 @@ export async function runChat(options: ChatOptions): Promise<void> {
       }
       case 'cancel':
         return note((await agent.cancelSchedule(arg)) ? dim('cancelled') : red(`Nothing is scheduled under ${arg}.`));
+      case 'stop':
+        if (!answering) return note(dim('nothing to stop'));
+        return stopAnswer();
       case 'restart':
         await agent.restart('restarted');
         return updateFooter();
@@ -412,6 +435,11 @@ export async function runChat(options: ChatOptions): Promise<void> {
     if (matchesKey(data, 'ctrl+c')) {
       if (editor.getText()) editor.setText('');
       else quit();
+      return { consume: true };
+    }
+    // Esc stops the answer, unless it closes the editor's completion list first.
+    if (matchesKey(data, 'escape') && answering && !editor.isShowingAutocomplete()) {
+      void stopAnswer().catch((error) => note(red(String(error))));
       return { consume: true };
     }
     if (matchesKey(data, 'ctrl+d') && !editor.getText()) {

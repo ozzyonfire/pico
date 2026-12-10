@@ -19,6 +19,7 @@ export type ToWorker =
   | { readonly type: 'conversations'; readonly id: number }
   | { readonly type: 'history'; readonly id: number; readonly key?: string; readonly limit: number }
   | { readonly type: 'approvals'; readonly id: number }
+  | { readonly type: 'stop'; readonly id: number; readonly key?: string }
   | { readonly type: 'decide'; readonly id: number; readonly approval: string; readonly approved: boolean; readonly note?: string }
   | { readonly type: 'schedules'; readonly id: number }
   | { readonly type: 'cancel_schedule'; readonly id: number; readonly schedule: string }
@@ -33,6 +34,7 @@ export type FromWorker =
   | { readonly type: 'history'; readonly id: number; readonly messages: HistoryMessage[] }
   | { readonly type: 'approvals'; readonly id: number; readonly approvals: PendingApproval[] }
   | { readonly type: 'decided'; readonly id: number; readonly ok: boolean }
+  | { readonly type: 'stopped'; readonly id: number }
   | { readonly type: 'schedules'; readonly id: number; readonly schedules: ScheduledMessage[] }
   /** A schedule delivered its message: the agent is answering it on its own. */
   | { readonly type: 'delivery'; readonly delivery: Delivery }

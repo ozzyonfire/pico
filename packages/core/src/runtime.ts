@@ -93,6 +93,13 @@ export interface AgentConversation {
   update<T extends JsonObject>(state: State<T>, change: (draft: T) => void): Promise<void>;
   /** Send this conversation a message later, so the agent speaks first then. Survives restarts. */
   schedule(options: ScheduleOptions): Promise<ScheduledMessage>;
+  /**
+   * Stop what this conversation is doing: the answer being written, tool calls running or waiting (their approvals are
+   * withdrawn), and messages queued behind them. Their asks settle `unanswered` with reason `aborted`. Resolves once the
+   * conversation is idle; a no-op when it already is. A running tool is told through `context.abortSignal`; one that
+   * ignores it delays this until it returns.
+   */
+  stop(): Promise<void>;
 }
 
 export interface RunningAgent extends AgentConversation {
@@ -233,6 +240,9 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
       },
       async update(state, change) {
         await conversation.commit(async (tx) => change(await stateDraft(tx, state, conversation.id)), context);
+      },
+      async stop() {
+        await conversation.abort(context);
       },
       async schedule(options) {
         const scheduled = await conversation.commit((tx) => addSchedule(tx, conversation.id, options, Date.now()), context);

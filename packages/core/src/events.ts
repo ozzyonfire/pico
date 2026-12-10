@@ -50,6 +50,9 @@ export function resultPreview(content: unknown): string {
   const text = blocks
     .map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : b.type === 'image' ? '[image]' : ''))
     .join(' ')
+    // Pi wraps its own notes on a result, such as an abort, in <harness> tags: a status line shows only the note.
+    .replace(/<\/?harness>/g, ' ')
+    .replace(/^\s*\[error\]/, '')
     .replace(/\s+/g, ' ')
     .trim();
   return text.length > RESULT_PREVIEW_LENGTH ? `${text.slice(0, RESULT_PREVIEW_LENGTH - 1)}…` : text;

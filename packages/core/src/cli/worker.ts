@@ -53,6 +53,13 @@ process.on('message', async (message: ToWorker) => {
       send({ type: 'history', id: message.id, messages });
       return;
     }
+    case 'stop':
+      // Stopping must not create a keyed conversation: one nobody has used has nothing to stop.
+      if (message.key === undefined || (await running.conversations()).includes(message.key)) {
+        await (await running.conversation(message.key)).stop();
+      }
+      send({ type: 'stopped', id: message.id });
+      return;
     case 'approvals':
       send({ type: 'approvals', id: message.id, approvals: await running.approvals() });
       return;
