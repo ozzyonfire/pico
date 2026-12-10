@@ -40,6 +40,10 @@ One-off schedules come from tools (`api.schedule({ message, at | inMs, key? })`,
 
 An agent-wide document (`pico.schedules`) holds pending schedules and the latest deliveries. `running.schedules()` lists and `cancelSchedule(id)` cancels: the record is removed at once, and a cancel signal wakes the task to end. Each wait listens on a cancel key of its own, because a timed wake expires the keys it listened on. `running.onDelivery(listener)` reports deliveries as they happen; a client follows the answer by asking with the delivery's message and request id, which attaches to the run the schedule started. The HTTP API has `GET`/`POST /schedules`, `DELETE /schedules/:id` and `GET /events` (SSE `delivery` events), and `pico dev` prints scheduled work as it happens, with `/schedules` and `/cancel <id>`.
 
+## Diagnostics
+
+`pico doctor` (`doctor.ts`) runs each check on its own and reports them all: a later check that depends on a failed one is skipped rather than reported twice. Credential hints come from pi-ai's providers themselves (their sign-in, and the environment variables their auth reads), so new providers need no table here. The store check only reads, and looks for a `-wal` file first: Pi keeps stores in WAL mode, and the last connection to close removes it, so one that exists means another process has the store open (or crashed). `startAgent` runs the cheap part, provider and credentials, before it opens the store; it checks credentials only with the default models, since code that passes its own may authenticate in ways a check cannot see.
+
 ## Security
 
 Bind dev server to loopback by default. Authenticate remote clients, scope actions by user and session, validate inputs, avoid arbitrary remote code execution, and treat loaded project code as trusted local code. Redact credentials from logs. Home automation defaults to read-only; write operations require explicit policy.

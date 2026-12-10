@@ -18,6 +18,7 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
 import { FileCredentialStore } from './credentials.ts';
+import { preflightModel } from './doctor.ts';
 import { ApprovalSignal, ApprovalsDoc, approvalId, type PendingApproval, toPending } from './approval.ts';
 import { type AgentEvent, LiveEvents } from './events.ts';
 import { ConversationKeys, keyLookup } from './keys.ts';
@@ -158,9 +159,14 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   const registry = createRegistry();
   registry.install(buildExtension(definition, options.services ?? ({} as Services)));
 
-  const storage = await openStorage(options.storage, definition.name);
-  const harness = await Harness.open(storage, { models: options.models ?? builtinModels({ credentials: new FileCredentialStore() }), registry, onReport: options.onReport }, context);
   const model = options.model === undefined ? definition.model : parseModel(options.model);
+  const models = options.models ?? builtinModels({ credentials: new FileCredentialStore() });
+  // Fail here, with the fix, rather than at the first ask. Credentials are checked only for the default models: code
+  // that passes its own may authenticate in ways a check cannot see.
+  await preflightModel(model, models, { checkAuth: options.models === undefined });
+
+  const storage = await openStorage(options.storage, definition.name);
+  const harness = await Harness.open(storage, { models, registry, onReport: options.onReport }, context);
   const agent = { model, instructions: definition.instructions ?? null, maxTurns: definition.maxTurns };
   const main = await harness.root(context, { agent });
   // `root()` applies `agent` only when it creates the conversation; the code is the source of truth on every start,

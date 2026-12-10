@@ -17,6 +17,9 @@ const USAGE = `Usage: pico <command>
                      --no-tui keeps plain lines in a terminal (they are the default when piped)
   serve [dir] [--port 3000] [--host 127.0.0.1] [--model provider/id] [--storage path]
                      Serve the agent's HTTP API; set PICO_TOKEN to require a bearer token
+  doctor [dir] [--live] [--model provider/id] [--storage path]
+                     Check the agent's configuration and say how to fix each problem;
+                     --live also makes one tiny real model call (costs a few tokens)
   new <dir>          Create an agent project in dir
   login [provider]   Sign in to a model provider and save the credential
   logout <provider>  Remove a saved credential
@@ -29,6 +32,8 @@ async function main([command, ...args]: string[]): Promise<void> {
       return (await import('./dev.ts')).devCommand(args);
     case 'serve':
       return (await import('./serve.ts')).serveCommand(args);
+    case 'doctor':
+      return (await import('./doctor.ts')).doctorCommand(args);
     case 'new':
       return (await import('./new.ts')).newCommand(args);
     case 'login':

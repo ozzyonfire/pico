@@ -35,11 +35,12 @@ From this checkout:
 ```sh
 pnpm pico login openai-codex          # sign in with ChatGPT once (or set an API key such as ANTHROPIC_API_KEY)
 pnpm pico new ../my-agent             # scaffold a project, then: cd ../my-agent && pnpm install && pnpm dev
+pnpm pico doctor examples/smart-home  # check the configuration: Node, agent files, model, credentials, storage
 pnpm pico dev examples/smart-home     # chat with an agent; it restarts when you save a file
 pnpm pico serve examples/smart-home   # HTTP API with streaming (SSE) on 127.0.0.1:3000
 ```
 
-`pico dev` streams answers, shows tool calls (in a terminal UI; `--no-tui` or a pipe gives plain lines), keeps conversations in `.pico/<name>.sqlite`, and switches between keyed conversations with `/as <key>`. Tools can wait for a person (`approval`), and agents can act on their own later: a tool calls `api.schedule({ message, inMs })`, or the agent declares `schedules: [{ name, daily: '07:30', message }]`. To embed an agent in your own code, `loadAgent(dir)` and `startAgent(agent)` give `ask`, `stream`, `conversation(key)` and typed state; see [examples/smart-home](examples/smart-home/README.md).
+`pico dev` streams answers, shows tool calls (in a terminal UI; `--no-tui` or a pipe gives plain lines), keeps conversations in `.pico/<name>.sqlite`, and switches between keyed conversations with `/as <key>`. Tools can wait for a person (`approval`), and agents can act on their own later: a tool calls `api.schedule({ message, inMs })`, or the agent declares `schedules: [{ name, daily: '07:30', message }]`. `pico doctor` prints one line per check (ok, warn or fail), each problem with its fix, and exits non-zero on a failure; `--live` adds one tiny real model call, which costs a few tokens, so it never runs by default. `pico dev` and `pico serve` refuse to start on an unknown provider or a missing credential, with the same fix. To embed an agent in your own code, `loadAgent(dir)` and `startAgent(agent)` give `ask`, `stream`, `conversation(key)` and typed state; see [examples/smart-home](examples/smart-home/README.md).
 
 ## Goals
 
