@@ -26,6 +26,7 @@ In that chat, `/writes on|off` changes the write policy (off: each change asks y
 | `src/agent.ts` | `defineAgent`: name, model, and a daily `evening-check` schedule. `loadAgent` adds `instructions.md` and `tools/` |
 | `src/instructions.md` | The agent's instructions |
 | `src/tools/*.ts` | One tool per file. Each declares `replay`; `set_light` asks for `approval` while writes are off; `do_later`, `list_scheduled` and `cancel_scheduled` schedule work for later with `api.schedule`. They reach the home through `api.services.home` |
+| `src/skills/energy-saving/` | A skill: `SKILL.md` holds a routine for saving energy, loaded only when the household asks; its `energy_report` tool is offered only after that |
 | `src/services.ts` | Types `api.services` for this project, and builds them for `pico dev` (a simulated home) |
 | `src/state.ts` | `defineState`: the write policy and the last-seen device snapshot, shared by every conversation (`scope: 'agent'`) |
 | `src/home.ts` | `HomeClient` interface and the simulated home |

@@ -75,6 +75,7 @@ API key such as \`ANTHROPIC_API_KEY\` and change the model in \`src/agent.ts\`.
 | \`src/agent.ts\` | The agent's name and model |
 | \`src/instructions.md\` | Its instructions |
 | \`src/tools/*.ts\` | One tool per file; files starting with \`_\` are helpers |
+| \`src/skills/<name>/SKILL.md\` | Instructions the agent loads only when a task needs them; a \`tools/\` folder beside it adds tools that come with the skill |
 | \`test/agent.test.ts\` | Tests with a scripted model: no network, no credentials |
 `,
     'src/agent.ts': `import { defineAgent } from '@pico-agent/core';
@@ -106,6 +107,15 @@ export default defineTool({
     }
   },
 });
+`,
+    'src/skills/meeting-times/SKILL.md': `---
+description: Use when the user wants a meeting time that suits people in several time zones.
+---
+
+1. Ask which cities or time zones the people are in, if the user has not said.
+2. Call get_time once per time zone to learn the local time now in each.
+3. Propose up to three times that fall between 09:00 and 17:00 for everyone, each written in every zone's local time.
+4. If no time fits, say so and suggest the time that asks least of the fewest people.
 `,
     'test/agent.test.ts': `import { loadAgent, startAgent } from '@pico-agent/core';
 import { answer, scriptedModels, toolCalls } from '@pico-agent/core/testing';

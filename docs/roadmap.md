@@ -18,7 +18,7 @@ Status: keyed conversations route sessions; `serveAgent`/`pico serve` stream ove
 ## M3 — application primitives
 Skills, documents, lifecycle hooks and schedules. Validate recovery and idempotency. Candidates proven in M0: an approval helper (a tool that waits for a person, with an API endpoint to answer it) and scheduled reminders.
 
-Status: approvals are built (`defineTool({ approval })`, `approve`/`deny`, `approval_requested` events, `/approvals` endpoints, prompts in `pico dev`). Schedules are built: one-off messages from tools or code (`api.schedule`), recurring ones declared on the agent (`every`, or `daily` in a time zone) and reconciled with the code on every start, `onDelivery` and `GET /events` to follow what the agent does on its own, and `/schedules` in `pico dev`. Open: skills, documents, lifecycle hooks.
+Status: approvals are built (`defineTool({ approval })`, `approve`/`deny`, `approval_requested` events, `/approvals` endpoints, prompts in `pico dev`). Schedules are built: one-off messages from tools or code (`api.schedule`), recurring ones declared on the agent (`every`, or `daily` in a time zone) and reconciled with the code on every start, `onDelivery` and `GET /events` to follow what the agent does on its own, and `/schedules` in `pico dev`. Skills are built: `skills/<name>/SKILL.md` (or `defineSkill`) with optional tools, listed in the prompt and loaded with `load_skill`; a skill's tools are Pi deferred tools, offered only in conversations that loaded it, and stay loaded across restarts. `pico doctor` checks them. Open: documents, lifecycle hooks.
 
 ## M4 — extensions
 Channel SDK, subagents, deploy adapters and smart home example. Add independent universal UI integration after its protocol is defined.

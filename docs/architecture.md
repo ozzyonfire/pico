@@ -14,7 +14,7 @@ Pico is a convention layer, not an execution engine. Pi Durable owns durable age
 
 `agent.ts`, `instructions.md`, `tools/*.ts`, `skills/*/SKILL.md`, `documents/*.ts`, `hooks/*.ts`, `channels/*.ts`, `schedules/*.ts`, `subagents/*/agent.ts`. Discover deterministically, reject duplicate names, report path-specific errors. Start with explicit imports internally; support file discovery in Node only until deployment adapters are proven.
 
-Implemented in `loadAgent` (Node only): `agent.ts` (default export `defineAgent`), `instructions.md` and `tools/*.ts` (default export `defineTool`, one per file, sorted by file name). Files in `tools/` starting with `_` are helpers. All problems are reported at once, each with its file.
+Implemented in `loadAgent` (Node only): `agent.ts` (default export `defineAgent`), `instructions.md`, `tools/*.ts` (default export `defineTool`, one per file, sorted by file name) and `skills/<name>/SKILL.md` with an optional `skills/<name>/tools/*.ts`. Files in `tools/` starting with `_` are helpers, as are directories in `skills/`. All problems are reported at once, each with its file.
 
 Tools get their dependencies as `api.services`, supplied by `startAgent({ services })` so tests can pass fakes. A project types them once by augmenting `Services` from `@pico-agent/core`. Because the augmentation is global to a TypeScript program, two agents with different services in one program share one `Services` type.
 
@@ -39,6 +39,14 @@ A schedule sends a conversation a message later, so the agent speaks first: a re
 One-off schedules come from tools (`api.schedule({ message, at | inMs, key? })`, with `api.schedules()` and `api.cancelSchedule(id)` limited to the tool's conversation) or from code (`conversation.schedule(...)`). The schedule and the tool's other writes commit together; `key` makes it idempotent while pending. Recurring schedules are declared on the agent (`schedules: [{ name, every | daily, days?, timeZone?, message, conversation? }]`) and reconciled by name on every start: new ones are created, changed ones replaced, removed ones cancelled. `daily` times are wall-clock times in the schedule's time zone (the system's by default), so they follow daylight saving changes.
 
 An agent-wide document (`pico.schedules`) holds pending schedules and the latest deliveries. `running.schedules()` lists and `cancelSchedule(id)` cancels: the record is removed at once, and a cancel signal wakes the task to end. Each wait listens on a cancel key of its own, because a timed wake expires the keys it listened on. `running.onDelivery(listener)` reports deliveries as they happen; a client follows the answer by asking with the delivery's message and request id, which attaches to the run the schedule started. The HTTP API has `GET`/`POST /schedules`, `DELETE /schedules/:id` and `GET /events` (SSE `delivery` events), and `pico dev` prints scheduled work as it happens, with `/schedules` and `/cancel <id>`.
+
+## Skills
+
+A skill is a named pack of instructions, optionally with tools, that the model loads only when a task needs it, so the base prompt stays small. On disk it is `skills/<name>/SKILL.md`: frontmatter with `description` (and optionally `name`, which must match the directory), then the instructions; tools in `skills/<name>/tools/*.ts` come with it. In code it is `defineSkill({ name, description, instructions, tools })`, passed as `defineAgent({ skills })`. Skill and tool names are unique across the agent, and `load_skill` is reserved.
+
+The prompt gets a fixed `skills` section listing each skill's name and description, and the model gets a `load_skill` tool. A load returns the instructions as the tool's result, so they enter the transcript where they are needed, and records the skill in a conversation document (`pico.skills`, rewindable like `pi.agent`, so a fork sees what was loaded where it forked). Loading a skill again changes nothing, but returns the instructions again, since a compaction may have summarized the first copy away.
+
+A skill's tools are Pi deferred tools (`deferred: true`): registered for every conversation, but not offered to the model until `control.addTools` names them, which `load_skill` returns. Pi records that in the conversation's `pi.agent` (`modelTools.add`), so loaded tools stay offered after a restart and a compaction, and only in that conversation. Pi itself refuses a model call to a deferred tool that is not loaded ("not available"), so Pico needs no guard of its own. Other tools can still call skill tools through `executeTool()`; gating is about what the model is offered. Skills are not unloaded: a conversation keeps what it loaded.
 
 ## Diagnostics
 

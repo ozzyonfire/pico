@@ -12,6 +12,7 @@ import { type AgentDefinition, parseModel } from './agent.ts';
 import { FileCredentialStore } from './credentials.ts';
 import { AgentLoadError, loadAgent, loadServices } from './load.ts';
 import { type RecurringSchedule, toCadence } from './schedule.ts';
+import type { PicoSkill } from './skill.ts';
 import type { PicoTool } from './tool.ts';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
@@ -72,7 +73,8 @@ export async function checkLoad(dir: string): Promise<{ result: CheckResult; age
   try {
     const agent = await loadAgent(dir);
     const tools = agent.tools.length === 1 ? '1 tool' : `${agent.tools.length} tools`;
-    return { result: ok('agent', `${agent.name} loads (${tools})`), agent };
+    const skills = agent.skills.length === 0 ? '' : agent.skills.length === 1 ? ', 1 skill' : `, ${agent.skills.length} skills`;
+    return { result: ok('agent', `${agent.name} loads (${tools}${skills})`), agent };
   } catch (error) {
     return { result: fail('agent', loadErrorText(error), 'Fix each file listed above; `pico dev` shows the same errors as you save') };
   }
@@ -299,6 +301,20 @@ export function checkTools(tools: readonly PicoTool<any, any, any>[]): CheckResu
   return ok('tools', tools.map((t) => t.name).join(', '));
 }
 
+// Listed in every prompt, so a long one costs tokens on every request.
+const LONG_DESCRIPTION = 200;
+
+/** Loading already validated skills (with their files); this summarizes them and flags what costs every request. */
+export function checkSkills(skills: readonly PicoSkill[]): CheckResult {
+  if (skills.length === 0) return ok('skills', 'none');
+  const long = skills.filter((skill) => skill.description.length > LONG_DESCRIPTION).map((skill) => skill.name);
+  const summary = skills.map((skill) => (skill.tools.length > 0 ? `${skill.name} (${skill.tools.map((t) => t.name).join(', ')})` : skill.name)).join(', ');
+  if (long.length > 0) {
+    return warn('skills', `${summary}; long descriptions: ${long.join(', ')}`, `Every prompt lists each description: keep them under ${LONG_DESCRIPTION} characters, and put details in the SKILL.md body`);
+  }
+  return ok('skills', summary);
+}
+
 // --- All checks ---
 
 export interface DoctorOptions {
@@ -340,9 +356,9 @@ export async function runDoctor(options: DoctorOptions): Promise<CheckResult[]> 
 
   if (agent) {
     const storage = options.storage ?? join(options.storageDir ?? join(dir, '.pico'), `${agent.name}.sqlite`);
-    results.push(await checkStorage(storage), checkSchedules(agent.schedules), checkTools(agent.tools));
+    results.push(await checkStorage(storage), checkSchedules(agent.schedules), checkTools(agent.tools), checkSkills(agent.skills));
   } else {
-    for (const name of ['storage', 'schedules', 'tools']) results.push(skip(name, 'the agent does not load'));
+    for (const name of ['storage', 'schedules', 'tools', 'skills']) results.push(skip(name, 'the agent does not load'));
   }
 
   if (options.live) {

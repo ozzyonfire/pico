@@ -26,4 +26,5 @@ export {
   type ToolApi,
   type ToolGuard,
 } from './tool.ts';
+export { defineSkill, isPicoSkill, type PicoSkill, type SkillConfig } from './skill.ts';
 export { agentRequestListener, type ServeOptions, type ServerOptions, serveAgent } from './server.ts';

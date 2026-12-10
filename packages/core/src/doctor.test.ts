@@ -17,6 +17,7 @@ import {
   checkNode,
   checkSchedules,
   checkServices,
+  checkSkills,
   checkStorage,
   checkTools,
   closest,
@@ -24,6 +25,7 @@ import {
 } from './doctor.ts';
 import { startAgent } from './runtime.ts';
 import { answer, scriptedModels } from './testing.ts';
+import { defineSkill } from './skill.ts';
 import { defineTool } from './tool.ts';
 
 // Agent files in temp dirs cannot resolve '@pico-agent/core', so they import this checkout by path.
@@ -227,6 +229,17 @@ describe('checkSchedules and checkTools', () => {
   });
 });
 
+describe('checkSkills', () => {
+  it('lists skills with their tools, and warns about long descriptions', () => {
+    const away = defineTool({ name: 'set_away', description: 'x', parameters: { type: 'object', properties: {} }, replay: 'safe', execute: async () => ({ output: [] }) });
+    const vacation = defineSkill({ name: 'vacation', description: 'Away from home.', instructions: 'x', tools: [away] });
+    expect(checkSkills([])).toMatchObject({ status: 'ok', message: 'none' });
+    expect(checkSkills([vacation])).toMatchObject({ status: 'ok', message: 'vacation (set_away)' });
+    const wordy = defineSkill({ name: 'wordy', description: 'x'.repeat(201), instructions: 'x' });
+    expect(checkSkills([vacation, wordy])).toMatchObject({ status: 'warn', message: expect.stringContaining('long descriptions: wordy') });
+  });
+});
+
 describe('runDoctor', () => {
   it('passes a good agent, and makes no model call without live', async () => {
     const root = await agentDir({ 'tools/ping.ts': tool('ping'), 'services.ts': 'export default { x: 1 };\n' });
@@ -242,6 +255,7 @@ describe('runDoctor', () => {
       ['storage', 'ok'],
       ['schedules', 'ok'],
       ['tools', 'ok'],
+      ['skills', 'ok'],
     ]);
     expect(results.find((r) => r.name === 'storage')?.message).toContain(join(root, '.pico', 'doc.sqlite'));
     expect(scripted.remaining()).toBe(1);
@@ -255,7 +269,7 @@ describe('runDoctor', () => {
     expect((await runDoctor({ dir, models: builtinModels() })).map((r) => r.status)).toEqual(['ok', 'fail']);
     const root = await agentDir({ 'tools/bad.ts': 'export default 1;\n' });
     const results = await runDoctor({ dir: root, models: builtinModels(), live: true });
-    expect(results.filter((r) => r.status === 'skip').map((r) => r.name)).toEqual(['model', 'credentials', 'storage', 'schedules', 'tools', 'live call']);
+    expect(results.filter((r) => r.status === 'skip').map((r) => r.name)).toEqual(['model', 'credentials', 'storage', 'schedules', 'tools', 'skills', 'live call']);
   });
 
   it('checks the model from --model, and reports missing credentials', async () => {

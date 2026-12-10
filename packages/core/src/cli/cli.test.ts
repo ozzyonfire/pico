@@ -34,6 +34,7 @@ describe('pico new', () => {
     const agent = await loadAgent(resolveAgentDir(root));
     expect(agent.name).toBe('my-agent');
     expect(agent.tools.map((t) => t.name)).toEqual(['get_time']);
+    expect(agent.skills.map((s) => s.name)).toEqual(['meeting-times']);
 
     const scripted = scriptedModels([toolCalls(['get_time', { timeZone: 'Asia/Tokyo' }]), answer('Late.')]);
     const running = await startAgent(agent, { model: scripted.model, models: scripted.models, storage: 'memory' });

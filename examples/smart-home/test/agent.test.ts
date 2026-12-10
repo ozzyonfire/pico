@@ -120,4 +120,22 @@ describe('smart-home agent', () => {
     expect((await running.schedules()).map((s) => s.recurring)).toEqual(['evening-check']);
     await running.close();
   });
+
+  it('loads the energy-saving skill only when asked, then reports what uses energy', async () => {
+    const results: string[] = [];
+    const lastResult = (ctx: { messages: { role: string }[] }) => JSON.stringify(ctx.messages.filter((m) => m.role === 'toolResult').at(-1));
+    const { running } = await start([
+      // energy_report is not offered before the skill is loaded.
+      toolCalls(['energy_report', {}]),
+      (ctx) => (results.push(lastResult(ctx)), toolCalls(['load_skill', { name: 'energy-saving' }])),
+      (ctx) => (results.push(lastResult(ctx)), toolCalls(['energy_report', {}])),
+      (ctx) => (results.push(lastResult(ctx)), answer('The living room light is on.')),
+    ]);
+    expect(await running.ask('Help me save energy')).toEqual({ status: 'done', text: 'The living room light is on.' });
+    expect(results[0]).toMatch(/energy_report is not available/);
+    expect(results[1]).toMatch(/Call `energy_report`/);
+    expect(results[2]).toContain('light.living_room');
+    expect(results[2]).not.toContain('light.kitchen');
+    await running.close();
+  });
 });

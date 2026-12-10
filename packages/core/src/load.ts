@@ -3,15 +3,19 @@
 //   agent.ts          default export: defineAgent({ name, model, ... })     required
 //   instructions.md   the agent's instructions                               optional
 //   tools/*.ts        default export: defineTool({ ... }), one per file      optional
+//   skills/<name>/SKILL.md        frontmatter name/description, then the instructions   optional
+//   skills/<name>/tools/*.ts      the skill's tools, as tools/*.ts                      optional
 //   services.ts       default export: () => services, for `pico dev`         optional (loadServices)
 //
 // Discovery is deterministic (files sorted by name), and every problem is reported with the file it is in, all at once.
-// In tools/, files starting with "_" or "." are helpers and are skipped, as are tests and declaration files.
+// In tools/, files starting with "_" or "." are helpers and are skipped, as are tests and declaration files; so are
+// directories in skills/ starting with "_" or ".".
 
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type AgentDefinition, defineAgent, isAgentDefinition, toConfig } from './agent.ts';
+import { defineSkill, type PicoSkill, parseSkillFile } from './skill.ts';
 import { isPicoTool, type PicoTool, type Services } from './tool.ts';
 
 export interface LoadIssue {
@@ -90,42 +94,119 @@ export async function loadAgent(dir: string | URL): Promise<AgentDefinition> {
 
   // tools/*.ts
   const tools: PicoTool<any, any, any>[] = [...(config.tools ?? [])];
+  // Tool names are unique across the agent and its skills, so one map serves both.
   const toolSources = new Map<string, string>(tools.map((tool) => [tool.name, rel(agentPath)]));
-  const toolsDir = join(root, 'tools');
-  const toolsKind = await exists(toolsDir);
-  if (toolsKind === 'file') issues.push({ path: 'tools', message: 'must be a directory' });
-  if (toolsKind === 'dir') {
-    const files = (await readdir(toolsDir, { withFileTypes: true }))
-      .filter((entry) => entry.isFile() && isModule(entry.name) && !isSkipped(entry.name))
+  for (const skill of config.skills ?? []) for (const tool of skill.tools) toolSources.set(tool.name, rel(agentPath));
+  tools.push(...(await loadTools(join(root, 'tools'), rel, toolSources, issues)));
+
+  // skills/<name>/SKILL.md
+  const skills: PicoSkill[] = [...(config.skills ?? [])];
+  const skillSources = new Map<string, string>(skills.map((skill) => [skill.name, rel(agentPath)]));
+  const skillsDir = join(root, 'skills');
+  const skillsKind = await exists(skillsDir);
+  if (skillsKind === 'file') issues.push({ path: 'skills', message: 'must be a directory' });
+  if (skillsKind === 'dir') {
+    const dirs = (await readdir(skillsDir, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('_') && !entry.name.startsWith('.'))
       .map((entry) => entry.name)
       .sort();
-    for (const file of files) {
-      const path = join(toolsDir, file);
-      const result = await importDefault(path);
-      if ('error' in result) {
-        issues.push({ path: rel(path), message: result.error });
-        continue;
-      }
-      if (!isPicoTool(result.value)) {
-        issues.push({ path: rel(path), message: 'default export must be defineTool({ ... }); prefix helper files with "_"' });
-        continue;
-      }
-      const tool = result.value;
-      const other = toolSources.get(tool.name);
+    for (const dir of dirs) {
+      const skill = await loadSkill(join(skillsDir, dir), dir, rel, toolSources, issues);
+      if (!skill) continue;
+      const other = skillSources.get(skill.name);
       if (other) {
-        issues.push({ path: rel(path), message: `tool name "${tool.name}" is already used in ${other}` });
+        issues.push({ path: rel(join(skillsDir, dir)), message: `skill name "${skill.name}" is already used in ${other}` });
         continue;
       }
-      toolSources.set(tool.name, rel(path));
-      tools.push(tool);
+      skillSources.set(skill.name, rel(join(skillsDir, dir, 'SKILL.md')));
+      skills.push(skill);
     }
   }
 
   if (issues.length > 0) throw new AgentLoadError(root, issues);
   try {
-    return defineAgent({ ...config, instructions, tools });
+    return defineAgent({ ...config, instructions, tools, skills });
   } catch (error) {
     throw new AgentLoadError(root, [{ path: rel(agentPath), message: error instanceof Error ? error.message : String(error) }]);
+  }
+}
+
+/** The defineTool files in `dir` (tools/*.ts), sorted by file name. `sources` maps names taken so far to their files. */
+async function loadTools(
+  dir: string,
+  rel: (path: string) => string,
+  sources: Map<string, string>,
+  issues: LoadIssue[],
+): Promise<PicoTool<any, any, any>[]> {
+  const kind = await exists(dir);
+  if (kind === 'file') issues.push({ path: rel(dir), message: 'must be a directory' });
+  if (kind !== 'dir') return [];
+  const files = (await readdir(dir, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && isModule(entry.name) && !isSkipped(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  const tools: PicoTool<any, any, any>[] = [];
+  for (const file of files) {
+    const path = join(dir, file);
+    const result = await importDefault(path);
+    if ('error' in result) {
+      issues.push({ path: rel(path), message: result.error });
+      continue;
+    }
+    if (!isPicoTool(result.value)) {
+      issues.push({ path: rel(path), message: 'default export must be defineTool({ ... }); prefix helper files with "_"' });
+      continue;
+    }
+    const tool = result.value;
+    const other = sources.get(tool.name);
+    if (other) {
+      issues.push({ path: rel(path), message: `tool name "${tool.name}" is already used in ${other}` });
+      continue;
+    }
+    sources.set(tool.name, rel(path));
+    tools.push(tool);
+  }
+  return tools;
+}
+
+/** One skill directory: SKILL.md and its optional tools/. Undefined (with issues) when it does not load. */
+async function loadSkill(
+  dir: string,
+  dirName: string,
+  rel: (path: string) => string,
+  toolSources: Map<string, string>,
+  issues: LoadIssue[],
+): Promise<PicoSkill | undefined> {
+  const path = join(dir, 'SKILL.md');
+  const before = issues.length;
+  const tools = await loadTools(join(dir, 'tools'), rel, toolSources, issues);
+  if ((await exists(path)) !== 'file') {
+    issues.push({ path: rel(dir), message: 'has no SKILL.md' });
+    return undefined;
+  }
+  let parsed: ReturnType<typeof parseSkillFile>;
+  try {
+    parsed = parseSkillFile(await readFile(path, 'utf8'));
+  } catch (error) {
+    issues.push({ path: rel(path), message: error instanceof Error ? error.message : String(error) });
+    return undefined;
+  }
+  const { fields, body } = parsed;
+  // The directory names the skill; a name in the frontmatter must agree, so the two never drift apart.
+  const name = fields.name ?? dirName;
+  if (name !== dirName) {
+    issues.push({ path: rel(path), message: `name "${name}" must match its directory, "${dirName}"` });
+    return undefined;
+  }
+  const unknown = Object.keys(fields).filter((key) => key !== 'name' && key !== 'description');
+  if (unknown.length > 0) issues.push({ path: rel(path), message: `unknown frontmatter: ${unknown.join(', ')} (expected name, description)` });
+  if (fields.description === undefined) issues.push({ path: rel(path), message: 'frontmatter needs a description: line' });
+  if (issues.length > before) return undefined;
+  try {
+    return defineSkill({ name, description: fields.description!, instructions: body, tools });
+  } catch (error) {
+    issues.push({ path: rel(path), message: error instanceof Error ? error.message : String(error) });
+    return undefined;
   }
 }
 

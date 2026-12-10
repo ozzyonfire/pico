@@ -9,6 +9,7 @@ import {
   ToolTask,
 } from '@earendil-works/pi-durable';
 import { type RecurringSchedule, ScheduleTask, toCadence } from './schedule.ts';
+import { isPicoSkill, LOAD_SKILL, loadSkillTool, type PicoSkill, skillsSection, skillTools } from './skill.ts';
 import { guardApi, type PicoTool, type Services, type ToolGuard, toPiTool } from './tool.ts';
 
 export interface AgentConfig {
@@ -33,6 +34,8 @@ export interface AgentConfig {
    * `{ name, every: "1h", message }`. Matched to the running schedules by name on every start.
    */
   readonly schedules?: readonly RecurringSchedule[];
+  /** Instructions and tools the model loads when it needs them. With `loadAgent`, skills/<name>/SKILL.md are added to these. */
+  readonly skills?: readonly PicoSkill[];
 }
 
 /** A validated agent. Plain data: nothing runs until `startAgent`. */
@@ -46,6 +49,7 @@ export interface AgentDefinition {
   readonly hooks: readonly HookRegistration[];
   readonly tasks: readonly AnyTask[];
   readonly schedules: readonly RecurringSchedule[];
+  readonly skills: readonly PicoSkill[];
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]*$/;
@@ -59,8 +63,8 @@ export function isAgentDefinition(value: unknown): value is AgentDefinition {
 
 /** The config that `defineAgent` turns into `definition`, for merging in more parts. */
 export function toConfig(definition: AgentDefinition): AgentConfig {
-  const { name, model, instructions, maxTurns, tools, prompt, hooks, tasks, schedules } = definition;
-  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, tasks, schedules };
+  const { name, model, instructions, maxTurns, tools, prompt, hooks, tasks, schedules, skills } = definition;
+  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, tasks, schedules, skills };
 }
 
 export function parseModel(model: string): ModelRef {
@@ -87,6 +91,8 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
       throw new Error(`Tool "${tool.name}" must declare replay: "safe" or "unsafe" (use defineTool)`);
     }
   }
+  const skills = config.skills ?? [];
+  checkSkills(name, tools, skills);
   const schedules = config.schedules ?? [];
   const names = new Set<string>();
   for (const schedule of schedules) {
@@ -96,6 +102,7 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
   }
   const prompt = config.prompt ?? {};
   if ('instructions' in prompt) throw new Error(`Prompt section "instructions" is reserved; use the instructions option`);
+  if (skills.length > 0 && 'skills' in prompt) throw new Error(`Prompt section "skills" is reserved for the list of skills`);
 
   const definition: AgentDefinition = {
     name,
@@ -107,6 +114,7 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
     hooks: config.hooks ?? [],
     tasks: config.tasks ?? [],
     schedules,
+    skills,
   };
   Object.defineProperty(definition, AGENT_BRAND, { value: true });
   return Object.freeze(definition);
@@ -114,8 +122,10 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
 
 /** The Pi extension that runs `definition`, with `services` bound into its tools and guards. */
 export function buildExtension(definition: AgentDefinition, services: Services): Extension {
+  const { skills } = definition;
+  const tools = skills.length > 0 ? [...definition.tools, ...skillTools(skills), loadSkillTool(skills)] : definition.tools;
   const guards = new Map<string, ToolGuard>();
-  for (const tool of definition.tools) if (tool.guard) guards.set(tool.name, tool.guard);
+  for (const tool of tools) if (tool.guard) guards.set(tool.name, tool.guard);
 
   const hooks = [...definition.hooks];
   if (guards.size > 0) {
@@ -128,9 +138,31 @@ export function buildExtension(definition: AgentDefinition, services: Services):
 
   return defineExtension({
     name: definition.name,
-    tools: definition.tools.map((tool) => toPiTool(tool, services)),
-    sections: Object.entries(definition.prompt).map(([key, text]) => section(key, () => text)),
+    tools: tools.map((tool) => toPiTool(tool, services)),
+    sections: [
+      ...(skills.length > 0 ? [skillsSection(skills)] : []),
+      ...Object.entries(definition.prompt).map(([key, text]) => section(key, () => text)),
+    ],
     hooks,
     tasks: [ScheduleTask, ...definition.tasks],
   });
+}
+
+/** Skill names and tool names are unique across the agent; `load_skill` is reserved once there are skills. */
+function checkSkills(agent: string, tools: readonly PicoTool<any, any, any>[], skills: readonly PicoSkill[]): void {
+  if (skills.length === 0) return;
+  const owner = new Map<string, string>(tools.map((tool) => [tool.name, `agent "${agent}"`]));
+  if (owner.has(LOAD_SKILL)) throw new Error(`Tool name "${LOAD_SKILL}" is reserved for loading skills`);
+  const names = new Set<string>();
+  for (const skill of skills) {
+    if (!isPicoSkill(skill)) throw new Error(`Skills must come from defineSkill`);
+    if (names.has(skill.name)) throw new Error(`Agent "${agent}" has two skills named "${skill.name}"`);
+    names.add(skill.name);
+    for (const tool of skill.tools) {
+      if (tool.name === LOAD_SKILL) throw new Error(`Tool name "${LOAD_SKILL}" is reserved for loading skills`);
+      const other = owner.get(tool.name);
+      if (other) throw new Error(`Tool "${tool.name}" of skill "${skill.name}" has the name of a tool of ${other}`);
+      owner.set(tool.name, `skill "${skill.name}"`);
+    }
+  }
 }
