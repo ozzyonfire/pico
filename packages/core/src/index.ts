@@ -2,6 +2,7 @@ export { type AgentConfig, type AgentDefinition, defineAgent, isAgentDefinition,
 export { type Credential, type CredentialStore, FileCredentialStore, type LoginInteraction, login, picoHome } from './credentials.ts';
 export { type CheckResult, type CheckStatus, ConfigError, type DoctorOptions, runDoctor } from './doctor.ts';
 export { AgentLoadError, type LoadIssue, loadAgent, loadServices, type ServicesFactory } from './load.ts';
+export { type AgentHooks, type ConversationCreatedApi, defineHooks, type HookApi, type StartApi } from './hooks.ts';
 export { type ApprovalPolicy, type PendingApproval } from './approval.ts';
 export { type Delivery, type RecurringSchedule, type ScheduledMessage, type ScheduleOptions, type Weekday } from './schedule.ts';
 export { type AgentEvent } from './events.ts';

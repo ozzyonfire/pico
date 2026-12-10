@@ -1,19 +1,21 @@
 import { loadAgent, startAgent } from '@pico-agent/core';
 import { answer, scriptedModels, toolCalls } from '@pico-agent/core/testing';
 import { describe, expect, it } from 'vitest';
+import { MemoryAuditLog } from '../src/audit.ts';
 import { SimulatedHome } from '../src/home.ts';
 import { HomePolicy, HomeSnapshot } from '../src/state.ts';
 
 async function start(script: Parameters<typeof scriptedModels>[0]) {
   const home = new SimulatedHome();
+  const audit = new MemoryAuditLog();
   const scripted = scriptedModels(script);
   const running = await startAgent(await loadAgent(new URL('../src/', import.meta.url)), {
     model: scripted.model,
-    services: { home },
+    services: { home, audit },
     storage: 'memory',
     models: scripted.models,
   });
-  return { home, running };
+  return { home, audit, running };
 }
 
 async function waitForApproval(running: Awaited<ReturnType<typeof start>>['running']) {
@@ -49,7 +51,7 @@ describe('smart-home agent', () => {
   });
 
   it('asks a person before changing a device, unless writes are enabled', async () => {
-    const { home, running } = await start([
+    const { home, audit, running } = await start([
       toolCalls(['set_light', { id: 'light.kitchen', on: true }]),
       answer('Not changed.'),
       toolCalls(['set_light', { id: 'light.kitchen', on: true }]),
@@ -80,6 +82,14 @@ describe('smart-home agent', () => {
     expect(await running.ask('Turn it off')).toEqual({ status: 'done', text: 'The kitchen light is off.' });
     expect(home.calls.set).toBe(2);
     expect((await home.get('light.kitchen'))?.state.on).toBe(false);
+
+    // hooks.ts recorded every attempt, the denied one too.
+    expect(audit.entries.map(({ device, on, result }) => [device, on, result.slice(0, 20)])).toEqual([
+      ['light.kitchen', true, 'A person denied set_'],
+      ['light.kitchen', true, '{"id":"light.kitchen'],
+      ['light.kitchen', false, '{"id":"light.kitchen'],
+    ]);
+    expect(new Set(audit.entries.map((e) => e.callId)).size).toBe(3);
     await running.close();
   });
 

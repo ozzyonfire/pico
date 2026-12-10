@@ -21,6 +21,7 @@ import { FileCredentialStore } from './credentials.ts';
 import { preflightModel } from './doctor.ts';
 import { ApprovalSignal, ApprovalsDoc, approvalId, type PendingApproval, toPending } from './approval.ts';
 import { type AgentEvent, LiveEvents, type ToolDetailsSource, withToolDetails } from './events.ts';
+import { conversationInit } from './hooks.ts';
 import { ConversationKeys, keyLookup } from './keys.ts';
 import {
   addSchedule,
@@ -51,7 +52,7 @@ export interface StartOptions {
   readonly onReport?: (report: Report) => void;
   /** Overrides the agent's model, as "provider/modelId" (for tests, or a --model flag). */
   readonly model?: string;
-  /** Passed to every tool and guard as `api.services`. */
+  /** Passed to every tool, guard and hook as `api.services`. */
   readonly services?: Services;
 }
 
@@ -166,7 +167,8 @@ async function openStorage(option: StorageOption | undefined, agentName: string)
 export async function startAgent(definition: AgentDefinition, options: StartOptions = {}): Promise<RunningAgent> {
   const context = options.context ?? BACKGROUND_CONTEXT;
   const registry = createRegistry();
-  registry.install(buildExtension(definition, options.services ?? ({} as Services)));
+  const services = options.services ?? ({} as Services);
+  registry.install(buildExtension(definition, services));
 
   const model = options.model === undefined ? definition.model : parseModel(options.model);
   const models = options.models ?? builtinModels({ credentials: new FileCredentialStore() });
@@ -177,7 +179,7 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   const storage = await openStorage(options.storage, definition.name);
   const harness = await Harness.open(storage, { models, registry, onReport: options.onReport }, context);
   const agent = { model, instructions: definition.instructions ?? null, maxTurns: definition.maxTurns };
-  const main = await harness.root(context, { agent });
+  const main = await harness.root(context, { agent, init: conversationInit(definition.on, services, undefined) });
   // `root()` applies `agent` only when it creates the conversation; the code is the source of truth on every start,
   // so an edited instructions.md or model takes effect. Pi writes a new system entry only if the prompt changed.
   await main.configure(agent, context);
@@ -272,12 +274,14 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
     const known = (await harness.snapshot(ConversationKeys, context))?.byKey[key];
     let conversation = known === undefined ? undefined : await harness.conversation(known as unknown as ConversationId, context);
     if (conversation === undefined) {
+      const created = conversationInit(definition.on, services, key);
       conversation = await harness.createConversation(
         {
           ownership: { kind: 'ownerless' },
           agent,
           init: async (tx, id) => {
             (await tx.doc(ConversationKeys)).byKey[key] = id;
+            await created?.(tx, id);
           },
         },
         context,
@@ -357,7 +361,7 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   for (const { id } of Object.values((await harness.snapshot(SchedulesDoc, context))?.recurring ?? {})) liveness.set(id, await live(id));
   await harness.commit((tx) => reconcileIn(tx, declared, async (id) => liveness.get(id) ?? false, Date.now()), context);
 
-  return {
+  const running: RunningAgent = {
     ...mainConversation,
     definition,
     model: `${model.provider}/${model.modelId}`,
@@ -403,6 +407,15 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
     },
     close: () => harness.close(context),
   };
+  if (definition.on.start) {
+    try {
+      await definition.on.start({ services, agent: running });
+    } catch (error) {
+      await harness.close(context).catch(() => {});
+      throw error;
+    }
+  }
+  return running;
 }
 
 /** Turn a callback-style ask into an async iterable of its events, ending with the result. */

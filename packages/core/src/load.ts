@@ -5,6 +5,7 @@
 //   tools/*.ts        default export: defineTool({ ... }), one per file      optional
 //   skills/<name>/SKILL.md        frontmatter name/description, then the instructions   optional
 //   skills/<name>/tools/*.ts      the skill's tools, as tools/*.ts                      optional
+//   hooks.ts          default export: defineHooks({ ... })                   optional
 //   services.ts       default export: () => services, for `pico dev`         optional (loadServices)
 //
 // Discovery is deterministic (files sorted by name), and every problem is reported with the file it is in, all at once.
@@ -16,6 +17,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type AgentDefinition, defineAgent, isAgentDefinition, toConfig } from './agent.ts';
 import { defineSkill, type PicoSkill, parseSkillFile } from './skill.ts';
+import { type AgentHooks, isAgentHooks } from './hooks.ts';
 import { isPicoTool, type PicoTool, type Services } from './tool.ts';
 
 export interface LoadIssue {
@@ -36,6 +38,7 @@ export class AgentLoadError extends Error {
 const MODULE_EXTENSIONS = ['.ts', '.mts', '.js', '.mjs'];
 const AGENT_FILES = MODULE_EXTENSIONS.map((ext) => `agent${ext}`);
 const SERVICES_FILES = MODULE_EXTENSIONS.map((ext) => `services${ext}`);
+const HOOKS_FILES = MODULE_EXTENSIONS.map((ext) => `hooks${ext}`);
 
 const isModule = (file: string) => MODULE_EXTENSIONS.some((ext) => file.endsWith(ext));
 const isSkipped = (file: string) =>
@@ -123,9 +126,23 @@ export async function loadAgent(dir: string | URL): Promise<AgentDefinition> {
     }
   }
 
+  // hooks.ts
+  let on: AgentHooks | undefined = config.on;
+  const hooksFiles = [];
+  for (const file of HOOKS_FILES) if ((await exists(join(root, file))) === 'file') hooksFiles.push(file);
+  if (hooksFiles.length > 1) issues.push({ path: '.', message: `more than one hooks file: ${hooksFiles.join(', ')}` });
+  if (hooksFiles.length === 1) {
+    const path = join(root, hooksFiles[0]!);
+    const result = await importDefault(path);
+    if ('error' in result) issues.push({ path: rel(path), message: result.error });
+    else if (!isAgentHooks(result.value)) issues.push({ path: rel(path), message: 'default export must be defineHooks({ ... })' });
+    else if (Object.keys(config.on ?? {}).length > 0) issues.push({ path: rel(path), message: `${rel(agentPath)} also sets on; keep hooks in one place` });
+    else on = result.value;
+  }
+
   if (issues.length > 0) throw new AgentLoadError(root, issues);
   try {
-    return defineAgent({ ...config, instructions, tools, skills });
+    return defineAgent({ ...config, instructions, tools, skills, on });
   } catch (error) {
     throw new AgentLoadError(root, [{ path: rel(agentPath), message: error instanceof Error ? error.message : String(error) }]);
   }

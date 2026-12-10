@@ -15,6 +15,7 @@ my-agent/src/
   tools/*.ts          one defineTool({ ... }) per file; replay: 'safe' | 'unsafe' is required
   skills/<name>/      SKILL.md (description, then instructions) and optional tools/*.ts, loaded only when needed
   services.ts         optional: clients the tools get as api.services
+  hooks.ts            optional: defineHooks({ start, afterRun, afterTool, ... })
 ```
 
 ```ts
@@ -41,7 +42,7 @@ pnpm pico dev examples/smart-home     # chat with an agent; it restarts when you
 pnpm pico serve examples/smart-home   # HTTP API with streaming (SSE) on 127.0.0.1:3000
 ```
 
-`pico dev` streams answers, shows tool calls (in a terminal UI where Esc stops an answer; `--no-tui` or a pipe gives plain lines), keeps conversations in `.pico/<name>.sqlite`, and switches between keyed conversations with `/as <key>`. Tools can wait for a person (`approval`), and agents can act on their own later: a tool calls `api.schedule({ message, inMs })`, or the agent declares `schedules: [{ name, daily: '07:30', message }]`. Skills keep the base prompt small: the prompt lists each skill's one-line description, and the model calls `load_skill` to read its instructions, after which (and only in that conversation) its tools are offered too. `pico doctor` prints one line per check (ok, warn or fail), each problem with its fix, and exits non-zero on a failure; `--live` adds one tiny real model call, which costs a few tokens, so it never runs by default. `pico dev` and `pico serve` refuse to start on an unknown provider or a missing credential, with the same fix. To embed an agent in your own code, `loadAgent(dir)` and `startAgent(agent)` give `ask`, `stream`, `conversation(key)` and typed state; see [examples/smart-home](examples/smart-home/README.md).
+`pico dev` streams answers, shows tool calls (in a terminal UI where Esc stops an answer; `--no-tui` or a pipe gives plain lines), keeps conversations in `.pico/<name>.sqlite`, and switches between keyed conversations with `/as <key>`. Tools can wait for a person (`approval`), and agents can act on their own later: a tool calls `api.schedule({ message, inMs })`, or the agent declares `schedules: [{ name, daily: '07:30', message }]`. Skills keep the base prompt small: the prompt lists each skill's one-line description, and the model calls `load_skill` to read its instructions, after which (and only in that conversation) its tools are offered too. `pico doctor` prints one line per check (ok, warn or fail), each problem with its fix, and exits non-zero on a failure; `--live` adds one tiny real model call, which costs a few tokens, so it never runs by default. `pico dev` and `pico serve` refuse to start on an unknown provider or a missing credential, with the same fix. Lifecycle hooks (`hooks.ts`, or `defineAgent({ on })`) run at points in the agent's life, such as after each tool call for an audit log, each with its guarantee documented. To embed an agent in your own code, `loadAgent(dir)` and `startAgent(agent)` give `ask`, `stream`, `conversation(key)` and typed state; see [examples/smart-home](examples/smart-home/README.md).
 
 ## Goals
 

@@ -11,12 +11,13 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { type AgentConversation, loadAgent, startAgent } from '@pico-agent/core';
+import { FileAuditLog } from './audit.ts';
 import { SimulatedHome } from './home.ts';
 import { HomePolicy, HomeSnapshot } from './state.ts';
 
 const agent = await loadAgent(new URL('.', import.meta.url));
 const running = await startAgent(agent, {
-  services: { home: new SimulatedHome() },
+  services: { home: new SimulatedHome(), audit: new FileAuditLog('.pico/smart-home-audit.jsonl') },
   onReport: (report) => console.error(`[pi] ${report.kind}`),
 });
 

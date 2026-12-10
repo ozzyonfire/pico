@@ -8,6 +8,7 @@ import {
   section,
   ToolTask,
 } from '@earendil-works/pi-durable';
+import { type AgentHooks, piHooks, validateHooks } from './hooks.ts';
 import { type RecurringSchedule, ScheduleTask, toCadence } from './schedule.ts';
 import { isPicoSkill, LOAD_SKILL, loadSkillTool, type PicoSkill, skillsSection, skillTools } from './skill.ts';
 import { guardApi, type PicoTool, type Services, type ToolGuard, toPiTool } from './tool.ts';
@@ -27,6 +28,8 @@ export interface AgentConfig {
   readonly maxTurns?: number;
   /** Escape hatch: raw Pi hooks. */
   readonly hooks?: readonly HookRegistration[];
+  /** Lifecycle hooks: `{ start, conversationCreated, beforeRequest, afterRun, beforeTool, afterTool }`. Or hooks.ts. */
+  readonly on?: AgentHooks;
   /** Escape hatch: Pi task definitions (`defineTask`) the agent's tools create, such as a reminder that sleeps. */
   readonly tasks?: readonly AnyTask[];
   /**
@@ -47,6 +50,7 @@ export interface AgentDefinition {
   readonly tools: readonly PicoTool<any, any, any>[];
   readonly prompt: Readonly<Record<string, string>>;
   readonly hooks: readonly HookRegistration[];
+  readonly on: AgentHooks;
   readonly tasks: readonly AnyTask[];
   readonly schedules: readonly RecurringSchedule[];
   readonly skills: readonly PicoSkill[];
@@ -63,8 +67,8 @@ export function isAgentDefinition(value: unknown): value is AgentDefinition {
 
 /** The config that `defineAgent` turns into `definition`, for merging in more parts. */
 export function toConfig(definition: AgentDefinition): AgentConfig {
-  const { name, model, instructions, maxTurns, tools, prompt, hooks, tasks, schedules, skills } = definition;
-  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, tasks, schedules, skills };
+  const { name, model, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills } = definition;
+  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills };
 }
 
 export function parseModel(model: string): ModelRef {
@@ -100,6 +104,8 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
     if (names.has(schedule.name)) throw new Error(`Agent "${name}" has two schedules named "${schedule.name}"`);
     names.add(schedule.name);
   }
+  const on = config.on ?? {};
+  validateHooks(on);
   const prompt = config.prompt ?? {};
   if ('instructions' in prompt) throw new Error(`Prompt section "instructions" is reserved; use the instructions option`);
   if (skills.length > 0 && 'skills' in prompt) throw new Error(`Prompt section "skills" is reserved for the list of skills`);
@@ -112,6 +118,7 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
     tools,
     prompt,
     hooks: config.hooks ?? [],
+    on,
     tasks: config.tasks ?? [],
     schedules,
     skills,
@@ -135,6 +142,7 @@ export function buildExtension(definition: AgentDefinition, services: Services):
       }),
     );
   }
+  hooks.push(...piHooks(definition.on, services));
 
   return defineExtension({
     name: definition.name,
