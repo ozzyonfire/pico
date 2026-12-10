@@ -12,8 +12,9 @@ process.on('warning', (warning) => {
 
 const USAGE = `Usage: pico <command>
 
-  dev [dir] [--model provider/id] [--storage path]
-                     Chat with the agent in dir (default: .), restarting it when its files change
+  dev [dir] [--no-tui] [--model provider/id] [--storage path]
+                     Chat with the agent in dir (default: .), restarting it when its files change;
+                     --no-tui keeps plain lines in a terminal (they are the default when piped)
   serve [dir] [--port 3000] [--host 127.0.0.1] [--model provider/id] [--storage path]
                      Serve the agent's HTTP API; set PICO_TOKEN to require a bearer token
   new <dir>          Create an agent project in dir

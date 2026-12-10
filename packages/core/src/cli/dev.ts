@@ -55,7 +55,7 @@ interface Pending {
 }
 
 /** One agent process at a time, restarted on demand; asks survive a crash by being sent again. */
-class Agent {
+export class Agent {
   #child: ChildProcess | undefined;
   #state: 'starting' | 'ready' | 'broken' | 'stopped' = 'stopped';
   #ready: Promise<void> = Promise.resolve();
@@ -65,12 +65,17 @@ class Agent {
 
   readonly options: WorkerOptions;
   readonly log: (line: string) => void;
+  /** Where the agent process's own stdout and stderr go; default: this terminal's. */
+  readonly output: ((text: string) => void) | undefined;
   /** Called when a schedule delivers: the agent is answering on its own. */
   onDelivery: (delivery: Delivery) => void = () => {};
+  /** What the running agent process reported when it started. */
+  info: Omit<Extract<FromWorker, { type: 'ready' }>, 'type'> | undefined;
 
-  constructor(options: WorkerOptions, log: (line: string) => void) {
+  constructor(options: WorkerOptions, log: (line: string) => void, output?: (text: string) => void) {
     this.options = options;
     this.log = log;
+    this.output = output;
   }
 
   get busy(): boolean {
@@ -86,13 +91,19 @@ class Agent {
     const child = fork(WORKER, [], {
       env: { ...process.env, PICO_DEV_WORKER: JSON.stringify(this.options) },
       execArgv: ['--disable-warning=ExperimentalWarning'],
-      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+      stdio: ['ignore', this.output ? 'pipe' : 'inherit', this.output ? 'pipe' : 'inherit', 'ipc'],
     });
     this.#child = child;
+    if (this.output) {
+      const output = this.output;
+      child.stdout?.setEncoding('utf8').on('data', output);
+      child.stderr?.setEncoding('utf8').on('data', output);
+    }
     child.on('message', (message: FromWorker) => {
       switch (message.type) {
         case 'ready':
           this.#state = 'ready';
+          this.info = { name: message.name, model: message.model, tools: message.tools, storage: message.storage };
           this.log(
             dim(
               `${reason ? `[${reason}] ` : ''}${message.name} on ${message.model}` +
@@ -214,15 +225,72 @@ class Agent {
   }
 }
 
+/**
+ * Restart `agent` when a file under `dir` changes; while an answer is being written, when `apply()` is called after it.
+ * `hooks` run around each restart.
+ */
+export function restartOnChange(
+  dir: string,
+  agent: Agent,
+  hooks: { readonly before?: () => void; readonly after: () => void },
+): { apply(): Promise<void>; close(): void } {
+  let changed: string | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const apply = async () => {
+    if (!changed || agent.busy) return;
+    const file = changed;
+    changed = undefined;
+    hooks.before?.();
+    await agent.restart(`${file} changed`);
+    hooks.after();
+  };
+  const watcher: FSWatcher = watch(dir, { recursive: true }, (_event, file) => {
+    if (!file) return;
+    const parts = file.split(/[\\/]/);
+    if (parts.some((p) => p === 'node_modules' || p.startsWith('.'))) return;
+    changed = file;
+    clearTimeout(timer);
+    timer = setTimeout(apply, RESTART_DEBOUNCE_MS);
+  });
+  return {
+    apply,
+    close() {
+      watcher.close();
+      clearTimeout(timer);
+    },
+  };
+}
+
+/** Runs `run`s one at a time, in the order given. */
+export function serialized(): <T>(run: () => Promise<T>) => Promise<T> {
+  let turn: Promise<unknown> = Promise.resolve();
+  return <T>(run: () => Promise<T>): Promise<T> => {
+    const next = turn.then(run, run);
+    turn = next.catch(() => {});
+    return next;
+  };
+}
+
 export async function devCommand(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { model: { type: 'string' }, storage: { type: 'string' } },
+    allowNegative: true,
+    options: { model: { type: 'string' }, storage: { type: 'string' }, tui: { type: 'boolean' } },
   });
-  if (positionals.length > 1) throw new Error('Usage: pico dev [dir] [--model provider/id] [--storage path]');
+  if (positionals.length > 1) throw new Error('Usage: pico dev [dir] [--no-tui] [--model provider/id] [--storage path]');
   const dir = resolveAgentDir(positionals[0] ?? '.');
   if (!existsSync(dir)) throw new Error(`No directory ${dir}`);
+  const workerOptions: WorkerOptions = {
+    dir,
+    storageDir: join(projectRoot(dir), '.pico'),
+    ...(values.model ? { model: values.model } : {}),
+    ...(values.storage ? { storage: resolve(values.storage) } : {}),
+  };
+  // The terminal UI when both ends are a terminal; plain lines when piped, or with --no-tui.
+  const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  if (values.tui && !terminal) throw new Error('--tui needs a terminal');
+  if (values.tui ?? terminal) return (await import('./tui.ts')).runTui(dir, workerOptions);
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   // Iterate from now: lines typed (or piped) while the agent starts are kept, not dropped.
@@ -236,43 +304,14 @@ export async function devCommand(args: string[]): Promise<void> {
     process.stdout.write(`${line}\n`);
   };
 
-  const agent = new Agent(
-    {
-      dir,
-      storageDir: join(projectRoot(dir), '.pico'),
-      ...(values.model ? { model: values.model } : {}),
-      ...(values.storage ? { storage: resolve(values.storage) } : {}),
-    },
-    log,
-  );
+  const agent = new Agent(workerOptions, log);
 
   // Restart on changes; while an answer is being written, after it.
-  let changed: string | undefined;
-  let timer: NodeJS.Timeout | undefined;
-  const applyChanges = async () => {
-    if (!changed || agent.busy) return;
-    const file = changed;
-    changed = undefined;
-    process.stdout.write('\n');
-    await agent.restart(`${file} changed`);
-    prompt();
-  };
-  const watcher: FSWatcher = watch(dir, { recursive: true }, (_event, file) => {
-    if (!file) return;
-    const parts = file.split(/[\\/]/);
-    if (parts.some((p) => p === 'node_modules' || p.startsWith('.'))) return;
-    changed = file;
-    clearTimeout(timer);
-    timer = setTimeout(applyChanges, RESTART_DEBOUNCE_MS);
-  });
+  const changes = restartOnChange(dir, agent, { before: () => process.stdout.write('\n'), after: prompt });
+  const applyChanges = changes.apply;
 
   // One answer on screen at a time: the person's, or one the agent gives on its own when a schedule delivers.
-  let turn: Promise<unknown> = Promise.resolve();
-  const exclusive = <T>(run: () => Promise<T>): Promise<T> => {
-    const next = turn.then(run, run);
-    turn = next.catch(() => {});
-    return next;
-  };
+  const exclusive = serialized();
   agent.onDelivery = (delivery) => {
     void exclusive(async () => {
       if (tty) process.stdout.write('\r\x1b[K'); // clear the prompt line
@@ -336,8 +375,7 @@ export async function devCommand(args: string[]): Promise<void> {
       prompt();
     }
   } finally {
-    watcher.close();
-    clearTimeout(timer);
+    changes.close();
     rl.close();
     await agent.stop();
   }
