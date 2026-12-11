@@ -256,6 +256,7 @@ describe('runDoctor', () => {
       ['schedules', 'ok'],
       ['tools', 'ok'],
       ['skills', 'ok'],
+      ['channels', 'ok'],
     ]);
     expect(results.find((r) => r.name === 'storage')?.message).toContain(join(root, '.pico', 'doc.sqlite'));
     expect(scripted.remaining()).toBe(1);
@@ -269,7 +270,7 @@ describe('runDoctor', () => {
     expect((await runDoctor({ dir, models: builtinModels() })).map((r) => r.status)).toEqual(['ok', 'fail']);
     const root = await agentDir({ 'tools/bad.ts': 'export default 1;\n' });
     const results = await runDoctor({ dir: root, models: builtinModels(), live: true });
-    expect(results.filter((r) => r.status === 'skip').map((r) => r.name)).toEqual(['model', 'credentials', 'storage', 'schedules', 'tools', 'skills', 'live call']);
+    expect(results.filter((r) => r.status === 'skip').map((r) => r.name)).toEqual(['model', 'credentials', 'storage', 'schedules', 'tools', 'skills', 'channels', 'live call']);
   });
 
   it('checks the model from --model, and reports missing credentials', async () => {

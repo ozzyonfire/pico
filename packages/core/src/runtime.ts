@@ -19,6 +19,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
 import { FileCredentialStore } from './credentials.ts';
 import { preflightModel } from './doctor.ts';
+import { startChannels } from './channel.ts';
 import { ApprovalSignal, ApprovalsDoc, approvalId, type PendingApproval, toPending } from './approval.ts';
 import { type AgentEvent, LiveEvents, type ToolDetailsSource, withToolDetails } from './events.ts';
 import { conversationInit } from './hooks.ts';
@@ -54,6 +55,10 @@ export interface StartOptions {
   readonly model?: string;
   /** Passed to every tool, guard and hook as `api.services`. */
   readonly services?: Services;
+  /** Start the agent's channels (default true). False runs it without them, as tests and one-off scripts may want. */
+  readonly channels?: boolean;
+  /** A channel's problem, such as a failed send or poll. Default: printed to stderr. Never contains a channel's token. */
+  readonly onChannelError?: (channel: string, error: unknown) => void;
 }
 
 export type AskResult =
@@ -405,11 +410,24 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
         await watch.stop();
       };
     },
-    close: () => harness.close(context),
+    async close() {
+      await stopChannels();
+      await harness.close(context);
+    },
   };
+  let stopChannels = async () => {};
   if (definition.on.start) {
     try {
       await definition.on.start({ services, agent: running });
+    } catch (error) {
+      await harness.close(context).catch(() => {});
+      throw error;
+    }
+  }
+  if (options.channels !== false && definition.channels.length > 0) {
+    const onError = options.onChannelError ?? ((channel, error) => console.error(`[${channel}] ${error instanceof Error ? error.message : String(error)}`));
+    try {
+      stopChannels = await startChannels(running, definition.channels, { context, onError });
     } catch (error) {
       await harness.close(context).catch(() => {});
       throw error;

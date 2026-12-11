@@ -27,5 +27,17 @@ export {
   type ToolApi,
   type ToolGuard,
 } from './tool.ts';
+export {
+  type ChannelCheck,
+  type ChannelConfig,
+  type ChannelConnection,
+  type ChannelContext,
+  defineChannel,
+  type InboundMessage,
+  isPicoChannel,
+  type OutboundMessage,
+  type PicoChannel,
+  type ReceiveResult,
+} from './channel.ts';
 export { defineSkill, isPicoSkill, type PicoSkill, type SkillConfig } from './skill.ts';
 export { agentRequestListener, type ServeOptions, type ServerOptions, serveAgent } from './server.ts';

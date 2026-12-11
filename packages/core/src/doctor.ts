@@ -9,6 +9,7 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import type { ModelRef } from '@earendil-works/pi-durable';
 import { type AgentDefinition, parseModel } from './agent.ts';
+import type { PicoChannel } from './channel.ts';
 import { FileCredentialStore } from './credentials.ts';
 import { AgentLoadError, loadAgent, loadServices } from './load.ts';
 import { type RecurringSchedule, toCadence } from './schedule.ts';
@@ -315,6 +316,30 @@ export function checkSkills(skills: readonly PicoSkill[]): CheckResult {
   return ok('skills', summary);
 }
 
+/**
+ * One line per channel: its own check (such as a token being set), or that it has none. `live` lets a channel call its
+ * platform, as Telegram's getMe does; that is free, unlike a model call.
+ */
+export async function checkChannels(channels: readonly PicoChannel[], live = false): Promise<CheckResult[]> {
+  if (channels.length === 0) return [ok('channels', 'none')];
+  const results: CheckResult[] = [];
+  for (const channel of channels) {
+    const name = `channel ${channel.name}`;
+    let result: CheckResult;
+    try {
+      const checked = channel.check ? await channel.check({ live }) : { status: 'ok' as const, message: 'no check of its own' };
+      result = { name, ...checked };
+    } catch (error) {
+      result = fail(name, `check failed: ${errorText(error)}`);
+    }
+    if (result.status === 'ok' && channel.allow !== 'anyone' && channel.allow.length === 0) {
+      result = warn(name, `${result.message}; no addresses are allowed`, 'Add chat ids to allow; a refused chat is told its id');
+    }
+    results.push(result);
+  }
+  return results;
+}
+
 // --- All checks ---
 
 export interface DoctorOptions {
@@ -357,8 +382,9 @@ export async function runDoctor(options: DoctorOptions): Promise<CheckResult[]> 
   if (agent) {
     const storage = options.storage ?? join(options.storageDir ?? join(dir, '.pico'), `${agent.name}.sqlite`);
     results.push(await checkStorage(storage), checkSchedules(agent.schedules), checkTools(agent.tools), checkSkills(agent.skills));
+    results.push(...(await checkChannels(agent.channels, options.live)));
   } else {
-    for (const name of ['storage', 'schedules', 'tools', 'skills']) results.push(skip(name, 'the agent does not load'));
+    for (const name of ['storage', 'schedules', 'tools', 'skills', 'channels']) results.push(skip(name, 'the agent does not load'));
   }
 
   if (options.live) {

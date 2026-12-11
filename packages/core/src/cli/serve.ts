@@ -33,7 +33,8 @@ export async function serveCommand(args: string[]): Promise<void> {
     await running.close();
     throw error;
   }
-  console.log(`${agent.name} on ${server.url}${token ? ' (bearer token required)' : ''}`);
+  const channels = agent.channels.length > 0 ? `; channels: ${agent.channels.map((c) => c.name).join(', ')}` : '';
+  console.log(`${agent.name} on ${server.url}${token ? ' (bearer token required)' : ''}${channels}`);
 
   await new Promise<void>((resolve) => {
     process.once('SIGINT', resolve);

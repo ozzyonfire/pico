@@ -3,6 +3,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, type FauxResponseStep, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 
 export { fauxText as text };
+export { type FakeTelegram, type FakeTelegramMessage, fakeTelegram } from './telegram-fake.ts';
 
 /** A model turn that calls tools: `toolCalls(["get_state", { id: "x" }], ...)`. */
 export function toolCalls(...calls: [name: string, args: Record<string, unknown>][]) {

@@ -39,7 +39,7 @@ export async function doctorCommand(args: string[]): Promise<void> {
   if (positionals.length > 1) throw new Error(USAGE);
   // The same directory and store `pico dev` and `pico serve` would use.
   const dir = resolveAgentDir(positionals[0] ?? '.');
-  console.log(`Checking ${relative(process.cwd(), dir) || '.'}${values.live ? ' (with a live model call)' : ''}\n`);
+  console.log(`Checking ${relative(process.cwd(), dir) || '.'}${values.live ? ' (with a live model call, and live channel checks)' : ''}\n`);
   const results = await runDoctor({
     dir,
     storageDir: join(projectRoot(dir), '.pico'),

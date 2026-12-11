@@ -8,6 +8,7 @@ import {
   section,
   ToolTask,
 } from '@earendil-works/pi-durable';
+import { checkChannels, type PicoChannel } from './channel.ts';
 import { type AgentHooks, piHooks, validateHooks } from './hooks.ts';
 import { type RecurringSchedule, ScheduleTask, toCadence } from './schedule.ts';
 import { isPicoSkill, LOAD_SKILL, loadSkillTool, type PicoSkill, skillsSection, skillTools } from './skill.ts';
@@ -39,6 +40,8 @@ export interface AgentConfig {
   readonly schedules?: readonly RecurringSchedule[];
   /** Instructions and tools the model loads when it needs them. With `loadAgent`, skills/<name>/SKILL.md are added to these. */
   readonly skills?: readonly PicoSkill[];
+  /** Where people reach the agent besides `ask`, such as Telegram. With `loadAgent`, channels/*.ts are added to these. */
+  readonly channels?: readonly PicoChannel[];
 }
 
 /** A validated agent. Plain data: nothing runs until `startAgent`. */
@@ -54,6 +57,7 @@ export interface AgentDefinition {
   readonly tasks: readonly AnyTask[];
   readonly schedules: readonly RecurringSchedule[];
   readonly skills: readonly PicoSkill[];
+  readonly channels: readonly PicoChannel[];
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]*$/;
@@ -67,8 +71,8 @@ export function isAgentDefinition(value: unknown): value is AgentDefinition {
 
 /** The config that `defineAgent` turns into `definition`, for merging in more parts. */
 export function toConfig(definition: AgentDefinition): AgentConfig {
-  const { name, model, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills } = definition;
-  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills };
+  const { name, model, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills, channels } = definition;
+  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills, channels };
 }
 
 export function parseModel(model: string): ModelRef {
@@ -106,6 +110,8 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
   }
   const on = config.on ?? {};
   validateHooks(on);
+  const channels = config.channels ?? [];
+  checkChannels(name, channels);
   const prompt = config.prompt ?? {};
   if ('instructions' in prompt) throw new Error(`Prompt section "instructions" is reserved; use the instructions option`);
   if (skills.length > 0 && 'skills' in prompt) throw new Error(`Prompt section "skills" is reserved for the list of skills`);
@@ -122,6 +128,7 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
     tasks: config.tasks ?? [],
     schedules,
     skills,
+    channels,
   };
   Object.defineProperty(definition, AGENT_BRAND, { value: true });
   return Object.freeze(definition);

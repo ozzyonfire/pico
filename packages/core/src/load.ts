@@ -6,16 +6,18 @@
 //   skills/<name>/SKILL.md        frontmatter name/description, then the instructions   optional
 //   skills/<name>/tools/*.ts      the skill's tools, as tools/*.ts                      optional
 //   hooks.ts          default export: defineHooks({ ... })                   optional
+//   channels/*.ts     default export: defineChannel (or telegram({ ... })), one per file   optional
 //   services.ts       default export: () => services, for `pico dev`         optional (loadServices)
 //
 // Discovery is deterministic (files sorted by name), and every problem is reported with the file it is in, all at once.
-// In tools/, files starting with "_" or "." are helpers and are skipped, as are tests and declaration files; so are
+// In tools/ and channels/, files starting with "_" or "." are helpers and are skipped, as are tests and declaration files; so are
 // directories in skills/ starting with "_" or ".".
 
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type AgentDefinition, defineAgent, isAgentDefinition, toConfig } from './agent.ts';
+import { isPicoChannel, type PicoChannel } from './channel.ts';
 import { defineSkill, type PicoSkill, parseSkillFile } from './skill.ts';
 import { type AgentHooks, isAgentHooks } from './hooks.ts';
 import { isPicoTool, type PicoTool, type Services } from './tool.ts';
@@ -140,9 +142,24 @@ export async function loadAgent(dir: string | URL): Promise<AgentDefinition> {
     else on = result.value;
   }
 
+  // channels/*.ts
+  const channels: PicoChannel[] = [...(config.channels ?? [])];
+  const channelSources = new Map<string, string>(channels.map((channel) => [channel.name, rel(agentPath)]));
+  for (const path of await moduleFiles(join(root, 'channels'), rel, issues)) {
+    const result = await importDefault(path);
+    if ('error' in result) issues.push({ path: rel(path), message: result.error });
+    else if (!isPicoChannel(result.value)) issues.push({ path: rel(path), message: 'default export must be defineChannel({ ... }), such as telegram({ allow })' });
+    else if (channelSources.has(result.value.name)) {
+      issues.push({ path: rel(path), message: `channel name "${result.value.name}" is already used in ${channelSources.get(result.value.name)}` });
+    } else {
+      channelSources.set(result.value.name, rel(path));
+      channels.push(result.value);
+    }
+  }
+
   if (issues.length > 0) throw new AgentLoadError(root, issues);
   try {
-    return defineAgent({ ...config, instructions, tools, skills, on });
+    return defineAgent({ ...config, instructions, tools, skills, on, channels });
   } catch (error) {
     throw new AgentLoadError(root, [{ path: rel(agentPath), message: error instanceof Error ? error.message : String(error) }]);
   }
@@ -155,16 +172,8 @@ async function loadTools(
   sources: Map<string, string>,
   issues: LoadIssue[],
 ): Promise<PicoTool<any, any, any>[]> {
-  const kind = await exists(dir);
-  if (kind === 'file') issues.push({ path: rel(dir), message: 'must be a directory' });
-  if (kind !== 'dir') return [];
-  const files = (await readdir(dir, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && isModule(entry.name) && !isSkipped(entry.name))
-    .map((entry) => entry.name)
-    .sort();
   const tools: PicoTool<any, any, any>[] = [];
-  for (const file of files) {
-    const path = join(dir, file);
+  for (const path of await moduleFiles(dir, rel, issues)) {
     const result = await importDefault(path);
     if ('error' in result) {
       issues.push({ path: rel(path), message: result.error });
@@ -184,6 +193,17 @@ async function loadTools(
     tools.push(tool);
   }
   return tools;
+}
+
+/** The module files in `dir`, sorted by name, without helpers and tests. */
+async function moduleFiles(dir: string, rel: (path: string) => string, issues: LoadIssue[]): Promise<string[]> {
+  const kind = await exists(dir);
+  if (kind === 'file') issues.push({ path: rel(dir), message: 'must be a directory' });
+  if (kind !== 'dir') return [];
+  return (await readdir(dir, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && isModule(entry.name) && !isSkipped(entry.name))
+    .map((entry) => join(dir, entry.name))
+    .sort();
 }
 
 /** One skill directory: SKILL.md and its optional tools/. Undefined (with issues) when it does not load. */

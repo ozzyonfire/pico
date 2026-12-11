@@ -23,5 +23,7 @@ Status: approvals are built (`defineTool({ approval })`, `approve`/`deny`, `appr
 ## M4 — extensions
 Channel SDK, subagents, deploy adapters and smart home example. Add independent universal UI integration after its protocol is defined.
 
+Status: the Channel SDK is built: `defineChannel({ name, allow, start, check })`, declared as `defineAgent({ channels })` or `channels/*.ts` and started by `startAgent`. Pico routes each address to a keyed conversation (`<channel>:<address>`), records inbound messages by the platform's id before they are acknowledged (redelivery is dropped), and follows each to its answer by request id, so answers in flight at a crash are sent after the restart (at least once). Schedule deliveries and approval requests reach the chat that owns the conversation, and approvals are answered there. The allow-list is required and enforced both ways. Telegram is the first channel (`@pico-agent/core/telegram`: Bot API over fetch, long polling, Approve/Deny buttons), tested against a fake Bot API, and checked by `pico doctor`. The smart-home example uses it when `TELEGRAM_BOT_TOKEN` is set. Open: streaming answers into a chat, media, webhooks, more platforms.
+
 ## Release gates
 Automated tests, reproducible lockfile, documented supported versions, secret redaction, restart tests, working example and license review. No package publishing until these pass.

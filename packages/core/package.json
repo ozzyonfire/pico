@@ -10,6 +10,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",
+    "./telegram": "./src/telegram.ts",
     "./testing": "./src/testing.ts"
   },
   "dependencies": {
