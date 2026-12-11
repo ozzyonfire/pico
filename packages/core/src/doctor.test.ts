@@ -18,6 +18,7 @@ import {
   checkSchedules,
   checkServices,
   checkSkills,
+  checkSubagents,
   checkStorage,
   checkTools,
   closest,
@@ -26,6 +27,7 @@ import {
 import { startAgent } from './runtime.ts';
 import { answer, scriptedModels } from './testing.ts';
 import { defineSkill } from './skill.ts';
+import { defineSubagent } from './subagent.ts';
 import { defineTool } from './tool.ts';
 
 // Agent files in temp dirs cannot resolve '@pico-agent/core', so they import this checkout by path.
@@ -240,6 +242,20 @@ describe('checkSkills', () => {
   });
 });
 
+describe('checkSubagents', () => {
+  it('lists subagents with their models and tools, and checks a model of their own', async () => {
+    const scripted = scriptedModels();
+    const ping = defineTool({ name: 'ping', description: 'x', parameters: { type: 'object', properties: {} }, replay: 'safe', execute: async () => ({ output: [] }) });
+    const helper = defineSubagent({ name: 'helper', description: 'Helps.', instructions: 'Help.', tools: [ping] });
+    expect(await checkSubagents([], scripted.model, scripted.models)).toMatchObject({ status: 'ok', message: 'none' });
+    expect(await checkSubagents([helper], scripted.model, scripted.models)).toMatchObject({ status: 'ok', message: `helper (${scripted.model}; ping)` });
+    const lost = defineSubagent({ name: 'lost', description: 'x', instructions: 'x', model: 'nowhere/model' });
+    expect(await checkSubagents([helper, lost], scripted.model, scripted.models)).toMatchObject({ status: 'fail', message: expect.stringContaining('lost: ') });
+    const keyless = defineSubagent({ name: 'keyless', description: 'x', instructions: 'x', model: 'cerebras/gpt-oss-120b' });
+    expect(await checkSubagents([keyless], scripted.model, isolatedModels())).toMatchObject({ status: 'fail', fix: 'Set CEREBRAS_API_KEY' });
+  });
+});
+
 describe('runDoctor', () => {
   it('passes a good agent, and makes no model call without live', async () => {
     const root = await agentDir({ 'tools/ping.ts': tool('ping'), 'services.ts': 'export default { x: 1 };\n' });
@@ -257,6 +273,7 @@ describe('runDoctor', () => {
       ['tools', 'ok'],
       ['skills', 'ok'],
       ['channels', 'ok'],
+      ['subagents', 'ok'],
     ]);
     expect(results.find((r) => r.name === 'storage')?.message).toContain(join(root, '.pico', 'doc.sqlite'));
     expect(scripted.remaining()).toBe(1);
@@ -270,7 +287,7 @@ describe('runDoctor', () => {
     expect((await runDoctor({ dir, models: builtinModels() })).map((r) => r.status)).toEqual(['ok', 'fail']);
     const root = await agentDir({ 'tools/bad.ts': 'export default 1;\n' });
     const results = await runDoctor({ dir: root, models: builtinModels(), live: true });
-    expect(results.filter((r) => r.status === 'skip').map((r) => r.name)).toEqual(['model', 'credentials', 'storage', 'schedules', 'tools', 'skills', 'channels', 'live call']);
+    expect(results.filter((r) => r.status === 'skip').map((r) => r.name)).toEqual(['model', 'credentials', 'storage', 'schedules', 'tools', 'skills', 'channels', 'subagents', 'live call']);
   });
 
   it('checks the model from --model, and reports missing credentials', async () => {

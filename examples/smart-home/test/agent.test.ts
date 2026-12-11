@@ -148,4 +148,28 @@ describe('smart-home agent', () => {
     expect(results[2]).not.toContain('light.kitchen');
     await running.close();
   });
+  it('delegates an energy audit to its read-only subagent, which cannot change anything', async () => {
+    const seen: { tools: string[]; users: string[] }[] = [];
+    const observe = (ctx: { messages: { role: string; content?: unknown; toolsAdded?: { name: string }[] }[] }) => {
+      seen.push({
+        tools: ctx.messages.flatMap((m) => (m.role === 'system' ? (m.toolsAdded ?? []).map((t) => t.name) : [])),
+        users: ctx.messages.filter((m) => m.role === 'user').map((m) => JSON.stringify(m.content)),
+      });
+    };
+    const { home, running } = await start([
+      toolCalls(['delegate', { subagent: 'energy-auditor', task: 'What is wasting energy right now?' }]),
+      (ctx) => (observe(ctx), toolCalls(['list_devices', {}])),
+      // set_light is not the auditor's: the call is refused, and nothing changes.
+      toolCalls(['set_light', { id: 'light.living_room', on: false }]),
+      answer('The living room light is on; turning it off saves the most.'),
+      (ctx) => (observe(ctx), answer('The living room light is on. Shall I turn it off?')),
+    ]);
+    expect(await running.ask('What is wasting energy?')).toEqual({ status: 'done', text: 'The living room light is on. Shall I turn it off?' });
+    expect(seen[0]!.tools).toEqual(['list_devices', 'get_device_state']);
+    expect(seen[0]!.users).toEqual([JSON.stringify('What is wasting energy right now?')]);
+    expect(home.calls.list).toBe(1);
+    expect(home.calls.set).toBe(0);
+    expect(await running.approvals()).toEqual([]);
+    await running.close();
+  });
 });

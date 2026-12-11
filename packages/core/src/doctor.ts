@@ -14,6 +14,7 @@ import { FileCredentialStore } from './credentials.ts';
 import { AgentLoadError, loadAgent, loadServices } from './load.ts';
 import { type RecurringSchedule, toCadence } from './schedule.ts';
 import type { PicoSkill } from './skill.ts';
+import type { PicoSubagent } from './subagent.ts';
 import type { PicoTool } from './tool.ts';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
@@ -75,7 +76,8 @@ export async function checkLoad(dir: string): Promise<{ result: CheckResult; age
     const agent = await loadAgent(dir);
     const tools = agent.tools.length === 1 ? '1 tool' : `${agent.tools.length} tools`;
     const skills = agent.skills.length === 0 ? '' : agent.skills.length === 1 ? ', 1 skill' : `, ${agent.skills.length} skills`;
-    return { result: ok('agent', `${agent.name} loads (${tools}${skills})`), agent };
+    const subagents = agent.subagents.length === 0 ? '' : agent.subagents.length === 1 ? ', 1 subagent' : `, ${agent.subagents.length} subagents`;
+    return { result: ok('agent', `${agent.name} loads (${tools}${skills}${subagents})`), agent };
   } catch (error) {
     return { result: fail('agent', loadErrorText(error), 'Fix each file listed above; `pico dev` shows the same errors as you save') };
   }
@@ -340,6 +342,34 @@ export async function checkChannels(channels: readonly PicoChannel[], live = fal
   return results;
 }
 
+/**
+ * Each subagent with its model and tools. A subagent with a model of its own gets the model checks, and a credentials
+ * check when its provider is not the agent's (whose credentials are checked already).
+ */
+export async function checkSubagents(subagents: readonly PicoSubagent[], agentModel: string | undefined, models: Models): Promise<CheckResult> {
+  if (subagents.length === 0) return ok('subagents', 'none');
+  const parts: string[] = [];
+  const problems: CheckResult[] = [];
+  const agentProvider = agentModel?.split('/')[0];
+  for (const subagent of subagents) {
+    const model = subagent.model ?? agentModel ?? 'the agent\'s model';
+    const tools = subagent.tools.length > 0 ? subagent.tools.map((t) => t.name).join(', ') : 'no tools';
+    parts.push(`${subagent.name} (${model}; ${tools})`);
+    if (!subagent.model) continue;
+    const modelResult = checkModel(subagent.model, models);
+    if (modelResult.status !== 'ok') problems.push({ ...modelResult, message: `${subagent.name}: ${modelResult.message}` });
+    const provider = subagent.model.split('/')[0]!;
+    if (modelResult.status === 'fail' || provider === agentProvider) continue;
+    const credentials = await checkCredentials(provider, models);
+    if (credentials.status !== 'ok') problems.push({ ...credentials, message: `${subagent.name}: ${credentials.message}` });
+  }
+  const summary = parts.join(', ');
+  const worst = problems.find((p) => p.status === 'fail') ?? problems.find((p) => p.status === 'warn');
+  if (!worst) return ok('subagents', summary);
+  const message = `${summary}; ${problems.map((p) => p.message).join('; ')}`;
+  return worst.status === 'fail' ? fail('subagents', message, worst.fix) : warn('subagents', message, worst.fix);
+}
+
 // --- All checks ---
 
 export interface DoctorOptions {
@@ -383,8 +413,9 @@ export async function runDoctor(options: DoctorOptions): Promise<CheckResult[]> 
     const storage = options.storage ?? join(options.storageDir ?? join(dir, '.pico'), `${agent.name}.sqlite`);
     results.push(await checkStorage(storage), checkSchedules(agent.schedules), checkTools(agent.tools), checkSkills(agent.skills));
     results.push(...(await checkChannels(agent.channels, options.live)));
+    results.push(await checkSubagents(agent.subagents, model, models));
   } else {
-    for (const name of ['storage', 'schedules', 'tools', 'skills', 'channels']) results.push(skip(name, 'the agent does not load'));
+    for (const name of ['storage', 'schedules', 'tools', 'skills', 'channels', 'subagents']) results.push(skip(name, 'the agent does not load'));
   }
 
   if (options.live) {

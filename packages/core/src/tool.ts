@@ -2,9 +2,10 @@ import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { HookApi, JsonObject, ToolExecutionApi, ToolHookCall, ToolRegistration, Tx } from '@earendil-works/pi-durable';
 import { type ApprovalPolicy, approvalId, forget, withApproval } from './approval.ts';
-import { keyLookup } from './keys.ts';
+import { DELEGATE, keyLookup } from './keys.ts';
 import { addSchedule, cancelIn, listSchedules, type ScheduledMessage, type ScheduleOptions } from './schedule.ts';
 import { readState, type State, stateDraft } from './state.ts';
+import type { DelegateDetails, DelegateResult } from './subagent.ts';
 
 /**
  * What tools receive as `api.services`: clients and configuration supplied by `startAgent({ services })`, so tests can
@@ -42,6 +43,12 @@ export type ToolApi<TDetails extends JsonValue = JsonValue, C extends JsonValue 
     schedules(context: Context): Promise<ScheduledMessage[]>;
     /** Cancel one of this conversation's schedules. False when none is pending under `id`. */
     cancelSchedule(id: string, context: Context): Promise<boolean>;
+    /**
+     * Hand `task` to a subagent and wait for its answer, as the model's `delegate` does. A nested call of this one: a
+     * replay-safe tool that reruns after a crash gets the same delegation back instead of starting another. Not
+     * available inside subagents, which do not delegate.
+     */
+    delegate(subagent: string, task: string, context: Context): Promise<DelegateResult>;
   };
 
 /** Pi's hook API plus the agent's services and a state reader. */
@@ -124,6 +131,18 @@ function toolApi(api: ToolExecutionApi, services: Services): ToolApi {
     },
     schedules: (context) => listSchedules(api, context, api.conversationId),
     cancelSchedule: (id, context) => api.commit((tx) => cancelIn(tx, id, api.conversationId), context),
+    async delegate(subagent, task, context) {
+      const result = await api.executeTool(DELEGATE, { subagent, task }, context);
+      const details = result.details as DelegateDetails | undefined;
+      if (details && 'status' in details) {
+        return details.status === 'done'
+          ? { status: 'done', text: details.text }
+          : { status: 'unanswered', reason: details.reason, ...(details.detail ? { detail: details.detail } : {}) };
+      }
+      // The call never reached a subagent: unknown name, or no `delegate` here (inside a subagent).
+      const detail = result.diagnostics.map((d) => d.message).join('; ');
+      return { status: 'unanswered', reason: 'failed', ...(detail ? { detail } : {}) };
+    },
   };
 }
 

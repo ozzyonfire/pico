@@ -178,7 +178,8 @@ export async function runChat(options: ChatOptions): Promise<void> {
       tui.requestRender();
       return;
     }
-    const where = approval.conversation === undefined ? '' : dim(` (conversation "${approval.conversation}")`);
+    const notes = [approval.subagent && `subagent "${approval.subagent}"`, approval.conversation !== undefined && `conversation "${approval.conversation}"`].filter(Boolean);
+    const where = notes.length ? dim(` (${notes.join(', ')})`) : '';
     const list = new SelectList(
       [
         { value: 'approve', label: 'Approve', description: 'let the call run' },
@@ -266,6 +267,19 @@ export async function runChat(options: ChatOptions): Promise<void> {
           tools.get(event.callId)?.set(event.isError ? 'failed' : 'done', event.result);
           working('Thinking…');
           break;
+        case 'subagent': {
+          // A subagent's tool calls, indented under the delegate call.
+          const inner = event.event;
+          const key = `${event.callId}>${'callId' in inner ? inner.callId : ''}`;
+          if (inner.type === 'tool_start') {
+            const line = new ToolLine(`${event.subagent} › ${inner.name}`, inner.args, '   ');
+            tools.set(key, line);
+            transcript.addChild(line);
+            working(`${event.subagent} is running ${inner.name}…`);
+          } else if (inner.type === 'tool_waiting') tools.get(key)?.set('waiting');
+          else if (inner.type === 'tool_end') tools.get(key)?.set(inner.isError ? 'failed' : 'done', inner.result);
+          break;
+        }
       }
       tui.requestRender();
     };
@@ -482,9 +496,11 @@ class ToolLine implements Component {
   #width = 0;
   readonly #name: string;
   readonly #args: string;
+  readonly #indent: string;
 
-  constructor(name: string, args: Readonly<Record<string, unknown>> | undefined) {
+  constructor(name: string, args: Readonly<Record<string, unknown>> | undefined, indent = '') {
     this.#name = name;
+    this.#indent = indent;
     this.#args = args ? formatArgs(args) : '';
   }
 
@@ -497,11 +513,11 @@ class ToolLine implements Component {
   render(width: number): string[] {
     if (this.#lines && this.#width === width) return this.#lines;
     const mark = { running: magenta('⏺'), waiting: yellow('◌'), done: green('✓'), failed: red('✗') }[this.#state];
-    const head = ` ${mark} ${this.#name}${this.#args ? ` ${dim(this.#args)}` : ''}${this.#state === 'waiting' ? ` ${yellow('waiting')}` : ''}`;
+    const head = `${this.#indent} ${mark} ${this.#name}${this.#args ? ` ${dim(this.#args)}` : ''}${this.#state === 'waiting' ? ` ${yellow('waiting')}` : ''}`;
     const lines = [truncateToWidth(head, width)];
     if (this.#result) {
       const body = this.#state === 'failed' ? red(this.#result) : dim(this.#result);
-      lines.push(truncateToWidth(`   ${dim('└')} ${body}`, width));
+      lines.push(truncateToWidth(`${this.#indent}   ${dim('└')} ${body}`, width));
     }
     this.#width = width;
     this.#lines = lines;

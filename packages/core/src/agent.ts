@@ -12,6 +12,8 @@ import { checkChannels, type PicoChannel } from './channel.ts';
 import { type AgentHooks, piHooks, validateHooks } from './hooks.ts';
 import { type RecurringSchedule, ScheduleTask, toCadence } from './schedule.ts';
 import { isPicoSkill, LOAD_SKILL, loadSkillTool, type PicoSkill, skillsSection, skillTools } from './skill.ts';
+import { DELEGATE } from './keys.ts';
+import { delegateTool, isPicoSubagent, type PicoSubagent, subagentExtension } from './subagent.ts';
 import { guardApi, type PicoTool, type Services, type ToolGuard, toPiTool } from './tool.ts';
 
 export interface AgentConfig {
@@ -42,6 +44,8 @@ export interface AgentConfig {
   readonly skills?: readonly PicoSkill[];
   /** Where people reach the agent besides `ask`, such as Telegram. With `loadAgent`, channels/*.ts are added to these. */
   readonly channels?: readonly PicoChannel[];
+  /** Agents it can hand a task to with the `delegate` tool. With `loadAgent`, subagents/<name>/AGENT.md are added to these. */
+  readonly subagents?: readonly PicoSubagent[];
 }
 
 /** A validated agent. Plain data: nothing runs until `startAgent`. */
@@ -58,6 +62,7 @@ export interface AgentDefinition {
   readonly schedules: readonly RecurringSchedule[];
   readonly skills: readonly PicoSkill[];
   readonly channels: readonly PicoChannel[];
+  readonly subagents: readonly PicoSubagent[];
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]*$/;
@@ -71,8 +76,8 @@ export function isAgentDefinition(value: unknown): value is AgentDefinition {
 
 /** The config that `defineAgent` turns into `definition`, for merging in more parts. */
 export function toConfig(definition: AgentDefinition): AgentConfig {
-  const { name, model, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills, channels } = definition;
-  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills, channels };
+  const { name, model, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills, channels, subagents } = definition;
+  return { name, model: `${model.provider}/${model.modelId}`, instructions, maxTurns, tools, prompt, hooks, on, tasks, schedules, skills, channels, subagents };
 }
 
 export function parseModel(model: string): ModelRef {
@@ -101,6 +106,8 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
   }
   const skills = config.skills ?? [];
   checkSkills(name, tools, skills);
+  const subagents = config.subagents ?? [];
+  checkSubagents(name, tools, skills, subagents);
   const schedules = config.schedules ?? [];
   const names = new Set<string>();
   for (const schedule of schedules) {
@@ -129,15 +136,25 @@ export function defineAgent(config: AgentConfig): AgentDefinition {
     schedules,
     skills,
     channels,
+    subagents,
   };
   Object.defineProperty(definition, AGENT_BRAND, { value: true });
   return Object.freeze(definition);
 }
 
-/** The Pi extension that runs `definition`, with `services` bound into its tools and guards. */
-export function buildExtension(definition: AgentDefinition, services: Services): Extension {
+/**
+ * The Pi extensions that run `definition`, with `services` bound into their tools and guards: the agent's own, first,
+ * then one per subagent, which only subagents' conversations select.
+ */
+export function buildExtensions(definition: AgentDefinition, services: Services): { main: Extension; subagents: Extension[] } {
+  const subagents = new Map(definition.subagents.map((subagent) => [subagent.name, subagentExtension(definition.name, subagent, services)]));
+  const main = buildExtension(definition, services, subagents.size > 0 ? [delegateTool(definition.subagents, subagents)] : []);
+  return { main, subagents: [...subagents.values()] };
+}
+
+function buildExtension(definition: AgentDefinition, services: Services, extra: readonly PicoTool<any, any, any>[]): Extension {
   const { skills } = definition;
-  const tools = skills.length > 0 ? [...definition.tools, ...skillTools(skills), loadSkillTool(skills)] : definition.tools;
+  const tools = [...definition.tools, ...(skills.length > 0 ? [...skillTools(skills), loadSkillTool(skills)] : []), ...extra];
   const guards = new Map<string, ToolGuard>();
   for (const tool of tools) if (tool.guard) guards.set(tool.name, tool.guard);
 
@@ -179,5 +196,19 @@ function checkSkills(agent: string, tools: readonly PicoTool<any, any, any>[], s
       if (other) throw new Error(`Tool "${tool.name}" of skill "${skill.name}" has the name of a tool of ${other}`);
       owner.set(tool.name, `skill "${skill.name}"`);
     }
+  }
+}
+
+/** Subagent names are unique, and `delegate` is reserved once there are subagents. A subagent's tools are its own. */
+function checkSubagents(agent: string, tools: readonly PicoTool<any, any, any>[], skills: readonly PicoSkill[], subagents: readonly PicoSubagent[]): void {
+  if (subagents.length === 0) return;
+  if (tools.some((tool) => tool.name === DELEGATE) || skills.some((skill) => skill.tools.some((tool) => tool.name === DELEGATE))) {
+    throw new Error(`Tool name "${DELEGATE}" is reserved for handing tasks to subagents`);
+  }
+  const names = new Set<string>();
+  for (const subagent of subagents) {
+    if (!isPicoSubagent(subagent)) throw new Error(`Subagents must come from defineSubagent`);
+    if (names.has(subagent.name)) throw new Error(`Agent "${agent}" has two subagents named "${subagent.name}"`);
+    names.add(subagent.name);
   }
 }

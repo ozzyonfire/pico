@@ -5,13 +5,15 @@
 //   tools/*.ts        default export: defineTool({ ... }), one per file      optional
 //   skills/<name>/SKILL.md        frontmatter name/description, then the instructions   optional
 //   skills/<name>/tools/*.ts      the skill's tools, as tools/*.ts                      optional
+//   subagents/<name>/AGENT.md     frontmatter description (and name, model, tools), then the instructions   optional
+//   subagents/<name>/tools/*.ts   the subagent's own tools, as tools/*.ts                                    optional
 //   hooks.ts          default export: defineHooks({ ... })                   optional
 //   channels/*.ts     default export: defineChannel (or telegram({ ... })), one per file   optional
 //   services.ts       default export: () => services, for `pico dev`         optional (loadServices)
 //
 // Discovery is deterministic (files sorted by name), and every problem is reported with the file it is in, all at once.
 // In tools/ and channels/, files starting with "_" or "." are helpers and are skipped, as are tests and declaration files; so are
-// directories in skills/ starting with "_" or ".".
+// directories in skills/ and subagents/ starting with "_" or ".".
 
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -19,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type AgentDefinition, defineAgent, isAgentDefinition, toConfig } from './agent.ts';
 import { isPicoChannel, type PicoChannel } from './channel.ts';
 import { defineSkill, type PicoSkill, parseSkillFile } from './skill.ts';
+import { defineSubagent, type PicoSubagent } from './subagent.ts';
 import { type AgentHooks, isAgentHooks } from './hooks.ts';
 import { isPicoTool, type PicoTool, type Services } from './tool.ts';
 
@@ -128,6 +131,22 @@ export async function loadAgent(dir: string | URL): Promise<AgentDefinition> {
     }
   }
 
+  // subagents/<name>/AGENT.md
+  const subagents: PicoSubagent[] = [...(config.subagents ?? [])];
+  const subagentSources = new Map<string, string>(subagents.map((subagent) => [subagent.name, rel(agentPath)]));
+  const shared = new Map([...tools, ...skills.flatMap((skill) => skill.tools)].map((tool) => [tool.name, tool]));
+  for (const dir of await subdirectories(join(root, 'subagents'), rel, issues)) {
+    const subagent = await loadSubagent(join(root, 'subagents', dir), dir, rel, toolSources, shared, issues);
+    if (!subagent) continue;
+    const other = subagentSources.get(subagent.name);
+    if (other) {
+      issues.push({ path: rel(join(root, 'subagents', dir)), message: `subagent name "${subagent.name}" is already used in ${other}` });
+      continue;
+    }
+    subagentSources.set(subagent.name, rel(join(root, 'subagents', dir, 'AGENT.md')));
+    subagents.push(subagent);
+  }
+
   // hooks.ts
   let on: AgentHooks | undefined = config.on;
   const hooksFiles = [];
@@ -159,7 +178,7 @@ export async function loadAgent(dir: string | URL): Promise<AgentDefinition> {
 
   if (issues.length > 0) throw new AgentLoadError(root, issues);
   try {
-    return defineAgent({ ...config, instructions, tools, skills, on, channels });
+    return defineAgent({ ...config, instructions, tools, skills, subagents, on, channels });
   } catch (error) {
     throw new AgentLoadError(root, [{ path: rel(agentPath), message: error instanceof Error ? error.message : String(error) }]);
   }
@@ -241,6 +260,70 @@ async function loadSkill(
   if (issues.length > before) return undefined;
   try {
     return defineSkill({ name, description: fields.description!, instructions: body, tools });
+  } catch (error) {
+    issues.push({ path: rel(path), message: error instanceof Error ? error.message : String(error) });
+    return undefined;
+  }
+}
+
+/** The directories in `dir` that are not helpers (starting with "_" or "."), sorted; none when it does not exist. */
+async function subdirectories(dir: string, rel: (path: string) => string, issues: LoadIssue[]): Promise<string[]> {
+  const kind = await exists(dir);
+  if (kind === 'file') issues.push({ path: rel(dir), message: 'must be a directory' });
+  if (kind !== 'dir') return [];
+  return (await readdir(dir, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('_') && !entry.name.startsWith('.'))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+const SUBAGENT_FIELDS = ['name', 'description', 'model', 'tools'];
+
+/**
+ * One subagent directory: AGENT.md and its optional tools/. AGENT.md is a SKILL.md with more frontmatter: `model`, and
+ * `tools`, a comma-separated list of the agent's own tools (or its skills') that the subagent may use too. Its own
+ * tools come from its tools/ directory, with names unique across the agent, so a name always means one tool.
+ */
+async function loadSubagent(
+  dir: string,
+  dirName: string,
+  rel: (path: string) => string,
+  toolSources: Map<string, string>,
+  shared: ReadonlyMap<string, PicoTool<any, any, any>>,
+  issues: LoadIssue[],
+): Promise<PicoSubagent | undefined> {
+  const path = join(dir, 'AGENT.md');
+  const before = issues.length;
+  const own = await loadTools(join(dir, 'tools'), rel, toolSources, issues);
+  if ((await exists(path)) !== 'file') {
+    issues.push({ path: rel(dir), message: 'has no AGENT.md' });
+    return undefined;
+  }
+  let parsed: ReturnType<typeof parseSkillFile>;
+  try {
+    parsed = parseSkillFile(await readFile(path, 'utf8'));
+  } catch (error) {
+    issues.push({ path: rel(path), message: error instanceof Error ? error.message : String(error) });
+    return undefined;
+  }
+  const { fields, body } = parsed;
+  const name = fields.name ?? dirName;
+  if (name !== dirName) {
+    issues.push({ path: rel(path), message: `name "${name}" must match its directory, "${dirName}"` });
+    return undefined;
+  }
+  const unknown = Object.keys(fields).filter((key) => !SUBAGENT_FIELDS.includes(key));
+  if (unknown.length > 0) issues.push({ path: rel(path), message: `unknown frontmatter: ${unknown.join(', ')} (expected ${SUBAGENT_FIELDS.join(', ')})` });
+  if (fields.description === undefined) issues.push({ path: rel(path), message: 'frontmatter needs a description: line' });
+  const borrowed: PicoTool<any, any, any>[] = [];
+  for (const toolName of (fields.tools ?? '').split(',').map((t) => t.trim()).filter(Boolean)) {
+    const tool = shared.get(toolName);
+    if (tool) borrowed.push(tool);
+    else issues.push({ path: rel(path), message: `tools: "${toolName}" is not a tool of the agent (known: ${[...shared.keys()].join(', ') || 'none'})` });
+  }
+  if (issues.length > before) return undefined;
+  try {
+    return defineSubagent({ name, description: fields.description!, instructions: body, model: fields.model, tools: [...borrowed, ...own] });
   } catch (error) {
     issues.push({ path: rel(path), message: error instanceof Error ? error.message : String(error) });
     return undefined;

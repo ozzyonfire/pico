@@ -21,6 +21,12 @@ export type AgentEvent =
   | { readonly type: 'tool_start'; readonly callId: string; readonly name: string; readonly args?: Readonly<Record<string, unknown>> }
   /** A tool call is waiting (for a person, a signal or a time) and holds no process meanwhile. */
   | { readonly type: 'tool_waiting'; readonly callId: string; readonly name: string; readonly taskId: number }
+  /**
+   * A tool call of a subagent at work on a `delegate` call (`callId`): its `tool_start`, `tool_waiting` or `tool_end`.
+   * The delegation itself starts and ends as the parent's `delegate` tool call; an approval a subagent's tool asks for
+   * comes as a plain `approval_requested`, with `approval.subagent` set.
+   */
+  | { readonly type: 'subagent'; readonly callId: string; readonly subagent: string; readonly event: AgentEvent }
   /** A tool call waits for a person: answer with `approve(approval.id)` or `deny(approval.id)`. */
   | { readonly type: 'approval_requested'; readonly approval: PendingApproval }
   /**

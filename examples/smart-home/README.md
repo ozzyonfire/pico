@@ -37,6 +37,7 @@ Don't know your chat id? Start without `SMART_HOME_TELEGRAM_CHATS` and message t
 | `src/instructions.md` | The agent's instructions |
 | `src/tools/*.ts` | One tool per file. Each declares `replay`; `set_light` asks for `approval` while writes are off; `do_later`, `list_scheduled` and `cancel_scheduled` schedule work for later with `api.schedule`. They reach the home through `api.services.home` |
 | `src/skills/energy-saving/` | A skill: `SKILL.md` holds a routine for saving energy, loaded only when the household asks; its `energy_report` tool is offered only after that |
+| `src/subagents/energy-auditor/` | A subagent: `AGENT.md` gives it its own instructions and only the read-only `list_devices` and `get_device_state`. The agent hands it audits with `delegate`; it works in a conversation of its own and cannot change a device |
 | `src/hooks.ts` | An `afterTool` hook that records every `set_light` attempt in an audit log, keyed by call id since hooks are at-least-once |
 | `src/audit.ts` | The audit log: a JSON-lines file (`.pico/smart-home-audit.jsonl`), or memory in tests |
 | `src/services.ts` | Types `api.services` for this project, and builds them for `pico dev` (a simulated home and the audit log) |

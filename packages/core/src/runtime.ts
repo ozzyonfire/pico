@@ -16,13 +16,14 @@ import {
   type Storage,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { type AgentDefinition, buildExtension, parseModel } from './agent.ts';
+import { type AgentDefinition, buildExtensions, parseModel } from './agent.ts';
 import { FileCredentialStore } from './credentials.ts';
 import { preflightModel } from './doctor.ts';
 import { startChannels } from './channel.ts';
 import { ApprovalSignal, ApprovalsDoc, approvalId, type PendingApproval, toPending } from './approval.ts';
 import { type AgentEvent, LiveEvents, type ToolDetailsSource, withToolDetails } from './events.ts';
 import { conversationInit } from './hooks.ts';
+import { SubagentEvents, type SubagentEventSource } from './subagent.ts';
 import { ConversationKeys, keyLookup } from './keys.ts';
 import {
   addSchedule,
@@ -173,17 +174,27 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   const context = options.context ?? BACKGROUND_CONTEXT;
   const registry = createRegistry();
   const services = options.services ?? ({} as Services);
-  registry.install(buildExtension(definition, services));
+  const extensions = buildExtensions(definition, services);
+  for (const extension of [extensions.main, ...extensions.subagents]) registry.install(extension);
 
   const model = options.model === undefined ? definition.model : parseModel(options.model);
   const models = options.models ?? builtinModels({ credentials: new FileCredentialStore() });
   // Fail here, with the fix, rather than at the first ask. Credentials are checked only for the default models: code
   // that passes its own may authenticate in ways a check cannot see.
   await preflightModel(model, models, { checkAuth: options.models === undefined });
+  for (const subagent of definition.subagents) {
+    if (subagent.model) await preflightModel(parseModel(subagent.model), models, { checkAuth: options.models === undefined });
+  }
 
   const storage = await openStorage(options.storage, definition.name);
   const harness = await Harness.open(storage, { models, registry, onReport: options.onReport }, context);
-  const agent = { model, instructions: definition.instructions ?? null, maxTurns: definition.maxTurns };
+  const agent = {
+    model,
+    instructions: definition.instructions ?? null,
+    maxTurns: definition.maxTurns,
+    // Subagents' extensions are installed for their own conversations only.
+    ...(extensions.subagents.length > 0 ? { extensions: { remove: extensions.subagents } } : {}),
+  };
   const main = await harness.root(context, { agent, init: conversationInit(definition.on, services, undefined) });
   // `root()` applies `agent` only when it creates the conversation; the code is the source of truth on every start,
   // so an edited instructions.md or model takes effect. Pi writes a new system entry only if the prompt changed.
@@ -209,15 +220,19 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
         // Watch before submitting, so no progress is missed.
         const detailed = onEvent ? withToolDetails((event) => emitWithApprovals(event, onEvent), toolDetails(conversation)) : undefined;
         const events = detailed ? new LiveEvents(detailed.emit) : undefined;
+        const subagents = detailed && definition.subagents.length > 0 ? new SubagentEvents(detailed.emit, subagentSource) : undefined;
         const watch = events ? await harness.watchDoc(LiveDoc, conversation.id, context) : undefined;
         watch?.start(async (call) => {
-          if (call.kind === 'value') events!.update(call.value);
+          if (call.kind !== 'value') return;
+          await subagents?.update(call.value);
+          events!.update(call.value);
         });
         let result: AskResult;
         try {
           result = await settle(message, askOptions.requestId);
         } finally {
           await watch?.stop();
+          await subagents?.close();
         }
         events?.finish(result.status === 'done' ? result.text : undefined);
         await detailed?.drained();
@@ -323,6 +338,27 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
     };
   }
 
+  const subagentSource: SubagentEventSource = {
+    async watch(conversationId, listener) {
+      const watch = await harness.watchDoc(LiveDoc, conversationId as unknown as ConversationId, context);
+      watch?.start(async (call) => {
+        if (call.kind === 'value') listener(call.value);
+      });
+      return async () => {
+        await watch?.stop();
+      };
+    },
+    read: async (conversationId) => harness.snapshot(LiveDoc, conversationId as unknown as ConversationId, context),
+    details(conversationId) {
+      const opened = harness.conversation(conversationId as unknown as ConversationId, context);
+      const source = opened.then((conversation) => conversation && toolDetails(conversation));
+      return {
+        args: async (callId) => (await source)?.args(callId),
+        result: async (callId) => (await source)?.result(callId),
+      };
+    },
+  };
+
   const keyOf = () => keyLookup(harness, context);
   async function pendingApproval(id: string): Promise<PendingApproval | undefined> {
     const stored = (await harness.snapshot(ApprovalsDoc, context))?.pending[id];
@@ -331,8 +367,10 @@ export async function startAgent(definition: AgentDefinition, options: StartOpti
   // A waiting tool call that recorded an approval is a question for a person: say so after the wait itself.
   function emitWithApprovals(event: AgentEvent, onEvent: (event: AgentEvent) => void): void {
     onEvent(event);
-    if (event.type !== 'tool_waiting') return;
-    void pendingApproval(approvalId(event.taskId as never)).then(
+    // A subagent's call that waits is asked about like the agent's own.
+    const waiting = event.type === 'subagent' ? event.event : event;
+    if (waiting.type !== 'tool_waiting') return;
+    void pendingApproval(approvalId(waiting.taskId as never)).then(
       (approval) => approval && onEvent({ type: 'approval_requested', approval }),
       () => {},
     );

@@ -408,8 +408,8 @@ function describeSchedule(schedule: ScheduledMessage): string {
 }
 
 function describeApproval(approval: PendingApproval): string {
-  const where = approval.conversation === undefined ? '' : ` (conversation "${approval.conversation}")`;
-  return `${approval.id}  ${approval.message}${dim(where)}`;
+  const notes = [approval.subagent && `subagent "${approval.subagent}"`, approval.conversation !== undefined && `conversation "${approval.conversation}"`].filter(Boolean);
+  return `${approval.id}  ${approval.message}${notes.length ? dim(` (${notes.join(', ')})`) : ''}`;
 }
 
 /** Ask the person at the terminal; empty or anything but y/yes denies. */
@@ -451,6 +451,11 @@ async function chat(
         newline();
         const args = event.args ? Object.entries(event.args).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`) : [];
         write(`${dim(`[${[event.name, ...args].join(' ')}]`)}\n`);
+      } else if (event.type === 'subagent' && event.event.type === 'tool_start') {
+        newline();
+        const { name, args } = event.event;
+        const shown = args ? Object.entries(args).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`) : [];
+        write(`${dim(`  [${event.subagent}: ${[name, ...shown].join(' ')}]`)}\n`);
       } else if (event.type === 'approval_requested') {
         newline();
         if (nextLine) {

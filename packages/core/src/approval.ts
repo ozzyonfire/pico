@@ -8,6 +8,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { type ConversationId, defineDoc, defineSignal, type TaskId, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { bool, obj, opt, str } from '@earendil-works/pi-schema';
+import { SubagentLink } from './keys.ts';
 
 /** When a tool's calls need a person's approval. */
 export interface ApprovalPolicy<Args = never, Api = never> {
@@ -26,8 +27,10 @@ export interface PendingApproval {
   readonly tool: string;
   readonly args: JsonValue;
   readonly message: string;
-  /** The conversation's key; undefined for the main conversation. */
+  /** The conversation's key; undefined for the main conversation. For a subagent's call, the parent's conversation. */
   readonly conversation: string | undefined;
+  /** The subagent whose tool asks, when a subagent's does. */
+  readonly subagent?: string;
   readonly requestedAt: number;
   readonly expiresAt: number;
 }
@@ -71,6 +74,9 @@ export function withApproval(name: string, policy: ApprovalPolicy<any, any>, exe
     if (decision === undefined) {
       // A fresh call (or a rerun of one cut off before it parked).
       if (policy.when && !(await policy.when(args, picoApi(api), context))) return execute(args, picoApi(api), context);
+      // A subagent's call is attributed to the conversation it works for, where a person is following along.
+      const link = await api.snapshot(SubagentLink, api.conversationId, context);
+      const owner = link?.subagent ? { conversationId: link.parent, subagent: link.subagent } : { conversationId: api.conversationId as unknown as number };
       const requestedAt = api.now();
       const expiresAt = requestedAt + timeoutMs;
       await api.commit(async (tx) => {
@@ -78,7 +84,7 @@ export function withApproval(name: string, policy: ApprovalPolicy<any, any>, exe
           tool: name,
           args: args as JsonValue,
           message: policy.message?.(args) ?? `Run ${name} with ${JSON.stringify(args)}?`,
-          conversationId: api.conversationId as unknown as number,
+          ...owner,
           requestedAt,
           expiresAt,
         };
